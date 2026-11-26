@@ -19,7 +19,7 @@ const MODES = {
 };
 
 const PALETTE = {
-  skyTop: 0x2b1a5e, skyBottom: 0xff9a5c, fog: 0x6b4a8f,
+  skyTop: 0x2b1a5e, skyBottom: 0xff9a5c, fog: 0x191440,
   islandTop: 0x3f9e6e, islandRock: 0x8a6f5a, wood: 0x9a6a3f,
   sail: 0xffe3b3, crystal: 0x54f2ff, sentry: 0x2e2a3a, sentryEye: 0xff7b2e,
   pine: 0x1f7a5c, stone: 0x9b93a8, gate: 0xffd27a,
@@ -86,19 +86,231 @@ scene.fog = new THREE.Fog(PALETTE.fog, 60, 220);
 
 const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 600);
 
-// Dusk gradient sky dome
-{
-  const geo = new THREE.SphereGeometry(400, 16, 12);
-  const mat = new THREE.ShaderMaterial({
-    side: THREE.BackSide, depthWrite: false, fog: false,
-    uniforms: { top: { value: new THREE.Color(PALETTE.skyTop) }, bottom: { value: new THREE.Color(PALETTE.skyBottom) } },
-    vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-    fragmentShader: 'uniform vec3 top; uniform vec3 bottom; varying vec3 vP; void main(){ float h = clamp(normalize(vP).y * 0.5 + 0.5, 0.0, 1.0); gl_FragColor = vec4(mix(bottom, top, pow(h, 0.8)), 1.0);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}',
-  });
-  scene.add(new THREE.Mesh(geo, mat));
-}
+// --- Galaxy sky: fbm nebula dome + twinkling starfield ---------------------
+// Palette follows the reference image: deep navy space, violet -> purple ->
+// magenta nebula clouds, electric-blue wisps, and a warm gold glow around a
+// bright galactic core. The core sits toward -Z (down the course) a few
+// degrees above the horizon so it shows on the title screen, whose camera
+// looks down -Z; a tilted galactic band sweeps through it.
+const CORE_DIR = new THREE.Vector3(0.18, 0.07, -1).normalize();
+const BAND_NORMAL = new THREE.Vector3(-0.45, 0.85, 0.28).normalize();
+BAND_NORMAL.sub(CORE_DIR.clone().multiplyScalar(BAND_NORMAL.dot(CORE_DIR))).normalize();
 
-scene.add(new THREE.HemisphereLight(0xcfd8ff, 0x5a3a2e, 0.9));
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  uniforms: {
+    coreDir: { value: CORE_DIR },
+    bandNormal: { value: BAND_NORMAL },
+    colBase: { value: new THREE.Color(0x050510) },
+    colViolet: { value: new THREE.Color(0x3a0f63) },
+    colPurple: { value: new THREE.Color(0x7b2d8b) },
+    colMagenta: { value: new THREE.Color(0xe0409a) },
+    colBlue: { value: new THREE.Color(0x3590ff) },
+    colGold: { value: new THREE.Color(0xff9a3c) },
+    colCore: { value: new THREE.Color(0xfff0c8) },
+    colHorizon: { value: new THREE.Color(PALETTE.fog) },
+  },
+  vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+  fragmentShader: `
+uniform vec3 coreDir;
+uniform vec3 bandNormal;
+uniform vec3 colBase;
+uniform vec3 colViolet;
+uniform vec3 colPurple;
+uniform vec3 colMagenta;
+uniform vec3 colBlue;
+uniform vec3 colGold;
+uniform vec3 colCore;
+uniform vec3 colHorizon;
+varying vec3 vP;
+
+float hash(vec3 p){
+  p = fract(p * 0.3183099 + vec3(0.1, 0.2, 0.3));
+  p *= 17.0;
+  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+float noise(vec3 x){
+  vec3 i = floor(x);
+  vec3 f = fract(x);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(mix(hash(i + vec3(0.0, 0.0, 0.0)), hash(i + vec3(1.0, 0.0, 0.0)), f.x),
+        mix(hash(i + vec3(0.0, 1.0, 0.0)), hash(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+    mix(mix(hash(i + vec3(0.0, 0.0, 1.0)), hash(i + vec3(1.0, 0.0, 1.0)), f.x),
+        mix(hash(i + vec3(0.0, 1.0, 1.0)), hash(i + vec3(1.0, 1.0, 1.0)), f.x), f.y),
+    f.z);
+}
+float fbm(vec3 p){
+  float v = 0.0;
+  float a = 0.5;
+  for (int i = 0; i < 4; i++){
+    v += a * noise(p);
+    p = p * 2.03 + vec3(1.7, 9.2, 4.1);
+    a *= 0.5;
+  }
+  return v;
+}
+float fbm3(vec3 p){
+  float v = 0.0;
+  float a = 0.5;
+  for (int i = 0; i < 3; i++){
+    v += a * noise(p);
+    p = p * 2.11 + vec3(4.3, 2.9, 7.7);
+    a *= 0.5;
+  }
+  return v;
+}
+void main(){
+  vec3 dir = normalize(vP);
+  float bd = dot(dir, bandNormal);
+  float band = exp(-bd * bd * 5.0);
+  float coreDot = max(dot(dir, coreDir), 0.0);
+
+  float n1 = fbm(dir * 2.0 + vec3(3.1, 7.7, 1.3));
+  float n2 = fbm3(dir * 3.4 + vec3(11.3, 5.1, 8.9));
+
+  float neb = smoothstep(0.40, 0.85, n1 + band * 0.14);
+
+  vec3 nebCol = mix(colViolet, colPurple, smoothstep(0.25, 0.70, n2));
+  nebCol = mix(nebCol, colMagenta, smoothstep(0.55, 0.92, n1 * 0.55 + n2 * 0.55));
+  float wisp = smoothstep(0.48, 0.70, n2) * (1.0 - smoothstep(0.70, 0.95, n2));
+  nebCol = mix(nebCol, colBlue, wisp * 0.85);
+
+  vec3 col = colBase;
+  col += nebCol * neb * (0.50 + 0.70 * band);
+  col += colBlue * band * 0.10 * (0.35 + 0.65 * n1);
+
+  float halo = pow(coreDot, 3.0);
+  float core = pow(coreDot, 28.0);
+  float cluster = pow(coreDot, 7.0) * (0.55 + 0.45 * noise(dir * 36.0));
+  col += colGold * halo * 0.38 * (0.30 + 0.70 * neb);
+  col += colGold * core * 0.95;
+  col += colCore * cluster * 0.55;
+
+  float hor = pow(1.0 - abs(dir.y), 5.0);
+  col = mix(col, colHorizon, hor * 0.55);
+  col *= 0.55 + 0.45 * smoothstep(-0.6, 0.15, dir.y);
+
+  gl_FragColor = vec4(col * 1.25, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`,
+});
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(400, 32, 20), skyMat));
+
+// Starfield: one Points draw, canvas soft-dot sprite, per-star colour/size/
+// phase. Density and brightness bias toward the galactic band and core
+// (rejection sampling); ~1.5% of stars are larger "sparkle" stars. The
+// points follow the camera every frame, so they sit at infinity and are
+// never clipped by the far plane. Twinkle is per-star in the vertex shader.
+function makeStarTexture() {
+  const s = 64;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = s;
+  const ctx = cv.getContext('2d');
+  const g = ctx.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+  g.addColorStop(0, 'rgba(255,255,255,1)');
+  g.addColorStop(0.25, 'rgba(255,255,255,0.85)');
+  g.addColorStop(0.55, 'rgba(255,255,255,0.25)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, s, s);
+  // Subtle 4-point sparkle cross (only really visible on the big stars).
+  ctx.globalCompositeOperation = 'lighter';
+  for (const rot of [0, Math.PI / 2]) {
+    ctx.save();
+    ctx.translate(s / 2, s / 2);
+    ctx.rotate(rot);
+    const lg = ctx.createLinearGradient(-s / 2, 0, s / 2, 0);
+    lg.addColorStop(0, 'rgba(255,255,255,0)');
+    lg.addColorStop(0.5, 'rgba(255,255,255,0.55)');
+    lg.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = lg;
+    ctx.fillRect(-s / 2, -1.5, s, 3);
+    ctx.restore();
+  }
+  return new THREE.CanvasTexture(cv);
+}
+const STAR_COUNT = 2200;
+const starGeo = new THREE.BufferGeometry();
+{
+  const pos = new Float32Array(STAR_COUNT * 3);
+  const col = new Float32Array(STAR_COUNT * 3);
+  const size = new Float32Array(STAR_COUNT);
+  const phase = new Float32Array(STAR_COUNT);
+  const d = new THREE.Vector3();
+  let placed = 0;
+  let guard = 0;
+  while (placed < STAR_COUNT && guard++ < STAR_COUNT * 60) {
+    d.set(Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1);
+    const len = d.length();
+    if (len < 0.25 || len > 1) continue;
+    d.divideScalar(len);
+    const bd = d.dot(BAND_NORMAL);
+    const bandF = Math.exp(-bd * bd * 5);
+    if (Math.random() > 0.45 + 0.55 * bandF) continue; // denser along the band
+    const coreF = Math.pow(Math.max(d.dot(CORE_DIR), 0), 8);
+    const sparkle = Math.random() < 0.015;
+    let bright = (0.45 + 0.55 * bandF) * (0.7 + 0.6 * coreF) * (0.55 + Math.random() * 0.45);
+    if (sparkle) bright *= 1.35;
+    const r = Math.random();
+    let cr = 1, cg = 1, cb = 1;
+    if (r < 0.2) { cr = 0.72; cg = 0.84; cb = 1.0; }       // blue-white
+    else if (r < 0.3) { cr = 1.0; cg = 0.84; cb = 0.58; }  // warm gold
+    pos[placed * 3] = d.x * 380; pos[placed * 3 + 1] = d.y * 380; pos[placed * 3 + 2] = d.z * 380;
+    col[placed * 3] = cr * bright; col[placed * 3 + 1] = cg * bright; col[placed * 3 + 2] = cb * bright;
+    size[placed] = sparkle ? 3.4 + Math.random() * 1.8 : 1.0 + Math.pow(Math.random(), 2.2) * 1.4;
+    phase[placed] = Math.random();
+    placed++;
+  }
+  starGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  starGeo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
+  starGeo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
+  starGeo.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1));
+  starGeo.setDrawRange(0, placed);
+}
+const starMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: {
+    uTex: { value: makeStarTexture() },
+    uTime: { value: 0 },
+    uScale: { value: renderer.getPixelRatio() },
+    uTwinkle: { value: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1 },
+  },
+  vertexShader: `
+attribute vec3 aColor;
+attribute float aSize;
+attribute float aPhase;
+uniform float uTime;
+uniform float uScale;
+uniform float uTwinkle;
+varying vec3 vColor;
+varying float vAlpha;
+void main(){
+  vColor = aColor;
+  float sp = 0.6 + fract(aPhase * 7.31) * 1.8;
+  vAlpha = 1.0 - uTwinkle * 0.35 * (0.5 + 0.5 * sin(uTime * sp + aPhase * 6.2831));
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  gl_PointSize = aSize * uScale;
+  gl_Position = projectionMatrix * mv;
+}`,
+  fragmentShader: `
+uniform sampler2D uTex;
+varying vec3 vColor;
+varying float vAlpha;
+void main(){
+  vec4 tex = texture2D(uTex, gl_PointCoord);
+  gl_FragColor = vec4(vColor * vAlpha, 1.0) * tex;
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`,
+});
+const starfield = new THREE.Points(starGeo, starMat);
+starfield.frustumCulled = false;
+starfield.renderOrder = -1;
+scene.add(starfield);
+
+scene.add(new THREE.HemisphereLight(0x9390ff, 0x5a3a2e, 0.9));
 const sun = new THREE.DirectionalLight(0xffb37a, 2.2);
 const SUN_OFFSET = new THREE.Vector3(-28, 34, -20);
 sun.position.copy(SUN_OFFSET);
@@ -954,6 +1166,12 @@ function animate() {
   sun.position.copy(skiff.position).add(SUN_OFFSET);
   sun.target.position.copy(skiff.position);
   sun.target.updateMatrixWorld();
+
+  // Galaxy sky: stars ride with the camera (at infinity, never far-clipped)
+  // and the twinkle clock advances.
+  starfield.position.copy(camera.position);
+  starMat.uniforms.uTime.value = t;
+  starMat.uniforms.uScale.value = renderer.getPixelRatio();
 
   renderer.render(scene, camera);
   camera.position.sub(shakeOffset);
