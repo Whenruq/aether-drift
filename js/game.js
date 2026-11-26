@@ -183,9 +183,9 @@ void main(){
   float halo = pow(coreDot, 3.0);
   float core = pow(coreDot, 28.0);
   float cluster = pow(coreDot, 7.0) * (0.55 + 0.45 * noise(dir * 36.0));
-  col += colGold * halo * 0.38 * (0.30 + 0.70 * neb);
-  col += colGold * core * 0.95;
-  col += colCore * cluster * 0.55;
+  col += colGold * halo * 0.60 * (0.30 + 0.70 * neb);
+  col += colGold * core * 1.70;
+  col += colCore * cluster * 0.95;
 
   float hor = pow(1.0 - abs(dir.y), 5.0);
   col = mix(col, colHorizon, hor * 0.55);
@@ -251,7 +251,7 @@ const starGeo = new THREE.BufferGeometry();
     if (Math.random() > 0.45 + 0.55 * bandF) continue; // denser along the band
     const coreF = Math.pow(Math.max(d.dot(CORE_DIR), 0), 8);
     const sparkle = Math.random() < 0.015;
-    let bright = (0.45 + 0.55 * bandF) * (0.7 + 0.6 * coreF) * (0.55 + Math.random() * 0.45);
+    let bright = (0.55 + 0.45 * bandF) * (0.8 + 0.6 * coreF) * (0.65 + Math.random() * 0.45);
     if (sparkle) bright *= 1.35;
     const r = Math.random();
     let cr = 1, cg = 1, cb = 1;
@@ -259,7 +259,7 @@ const starGeo = new THREE.BufferGeometry();
     else if (r < 0.3) { cr = 1.0; cg = 0.84; cb = 0.58; }  // warm gold
     pos[placed * 3] = d.x * 380; pos[placed * 3 + 1] = d.y * 380; pos[placed * 3 + 2] = d.z * 380;
     col[placed * 3] = cr * bright; col[placed * 3 + 1] = cg * bright; col[placed * 3 + 2] = cb * bright;
-    size[placed] = sparkle ? 3.4 + Math.random() * 1.8 : 1.0 + Math.pow(Math.random(), 2.2) * 1.4;
+    size[placed] = sparkle ? 4.2 + Math.random() * 2.2 : 1.3 + Math.pow(Math.random(), 2.2) * 1.8;
     phase[placed] = Math.random();
     placed++;
   }
@@ -700,8 +700,8 @@ function applyLayout(layout) {
 // closing distance. Rivals cruise at crystal altitude, which keeps them clear
 // of the islands below.
 const RIVAL_DEFS = [
-  { name: 'Vex', color: 0xff3fd8, css: '#ff3fd8', speed: 11.5, skill: 1.0 },
-  { name: 'Moss', color: 0x9be15d, css: '#9be15d', speed: 10.9, skill: 0.85 },
+  { name: 'Vex', color: 0xff3fd8, css: '#ff3fd8', speed: 10.8, skill: 0.9 },
+  { name: 'Moss', color: 0x9be15d, css: '#9be15d', speed: 10.6, skill: 0.9 },
 ];
 const rivals = [];
 function createRivals(skiffProto) {
@@ -725,7 +725,12 @@ function rivalPickTarget(r) {
   let best = null, bestScore = Infinity, second = null, secondScore = Infinity;
   for (const c of crystalMeshes) {
     if (c.userData.taken) continue;
-    const score = r.group.position.distanceTo(c.position) - (c.userData.gold ? 14 * r.skill : 0);
+    let score = r.group.position.distanceTo(c.position) - (c.userData.gold ? 14 * r.skill : 0);
+    // Spread out: if the other rival is already heading for this crystal and
+    // is closer, prefer a different one instead of losing the same race.
+    for (const o of rivals) {
+      if (o !== r && o.target === c && o.group.position.distanceTo(c.position) < r.group.position.distanceTo(c.position)) score += 18;
+    }
     if (score < bestScore) { second = best; secondScore = bestScore; best = c; bestScore = score; }
     else if (score < secondScore) { second = c; secondScore = score; }
   }
