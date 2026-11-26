@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Aether Drift — Sky-Isle Salvage</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#1b1035;font-family:system-ui,sans-serif;color:#fff}
+  #app{position:fixed;inset:0}
+  canvas{display:block}
+  #hud{position:fixed;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:flex-start;padding:12px 16px;pointer-events:none;text-shadow:0 1px 4px rgba(0,0,0,.6)}
+  #hud .box{background:rgba(10,6,30,.45);border:1px solid rgba(255,255,255,.18);border-radius:10px;padding:8px 12px;font-size:15px;line-height:1.5}
+  #hud b{font-size:19px}
+  #msg{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;background:rgba(12,6,34,.55);padding:20px}
+  #msg h1{font-size:42px;margin:0 0 6px;letter-spacing:2px}
+  #msg p{max-width:520px;line-height:1.6;color:#e8e2ff}
+  #msg button{pointer-events:auto;margin-top:14px;font-size:18px;padding:12px 28px;border:0;border-radius:12px;background:#ffb454;color:#2a1500;font-weight:700;cursor:pointer}
+  #msg button:hover{background:#ffc478}
+  .hidden{display:none!important}
+  #touch{position:fixed;bottom:18px;left:0;right:0;display:none;justify-content:space-between;padding:0 20px;pointer-events:none}
+  #joy{width:110px;height:110px;border-radius:50%;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.3);position:relative;pointer-events:auto;touch-action:none}
+  #joyKnob{width:48px;height:48px;border-radius:50%;background:rgba(255,255,255,.45);position:absolute;left:31px;top:31px}
+  #dashBtn{width:84px;height:84px;border-radius:50%;background:rgba(255,180,84,.35);border:1px solid rgba(255,180,84,.7);color:#fff;font-weight:700;pointer-events:auto;touch-action:none}
+  body.touch #touch{display:flex}
+  #credit{position:fixed;bottom:8px;right:12px;font-size:11px;color:rgba(255,255,255,.55)}
+</style>
+<script type="importmap">
+{"imports":{
+  "three":"https://unpkg.com/three@0.160.0/build/three.module.js",
+  "three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"
+}}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<div id="hud">
+  <div class="box">Score <b id="score">0</b><br>Crystals <b id="crystals">0 / 12</b></div>
+  <div class="box" style="text-align:right">Time <b id="time">180</b>s<br>Shields <b id="shields">◆◆◆</b></div>
+</div>
+<div id="msg">
+  <h1>AETHER DRIFT</h1>
+  <p>Pilot the skiff across the floating isles. Collect <b>12 lumen crystals</b> before the storm timer runs out — reach the far gate with 8+ for a time bonus. Sentry orbs knock you off course and cost a shield. You have 3 shields.</p>
+  <p>WASD / arrows to steer · Space to dash · touch joystick on mobile</p>
+  <button id="startBtn">Start run</button>
+</div>
+<div id="touch">
+  <div id="joy"><div id="joyKnob"></div></div>
+  <button id="dashBtn">DASH</button>
+</div>
+<div id="credit">3D models generated with Meshy (CC BY 4.0) · Aether Drift demo</div>
+<script type="module" src="js/game.js"></script>
+</body>
+</html>
