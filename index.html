@@ -11,14 +11,37 @@
   #hud{position:fixed;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:flex-start;padding:12px 16px;pointer-events:none;text-shadow:0 1px 4px rgba(0,0,0,.6)}
   #hud .box{background:rgba(10,6,30,.45);border:1px solid rgba(255,255,255,.18);border-radius:10px;padding:8px 12px;font-size:15px;line-height:1.5}
   #hud b{font-size:19px}
+  #comboBar{width:96px;height:5px;background:rgba(255,255,255,.15);border-radius:3px;margin:3px 0 2px;overflow:hidden}
+  #comboFill{height:100%;width:100%;background:#54f2ff;transform:scaleX(0);transform-origin:left}
+  #fx{font-size:12px;color:#ffd27a}
+  #standings{position:fixed;top:12px;left:50%;transform:translateX(-50%);display:flex;gap:14px;background:rgba(10,6,30,.45);border:1px solid rgba(255,255,255,.18);border-radius:999px;padding:6px 16px;font-size:14px;pointer-events:none;text-shadow:0 1px 4px rgba(0,0,0,.6);white-space:nowrap}
+  #standings b{font-size:16px}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;vertical-align:baseline}
+  #toast{position:fixed;top:20%;left:50%;transform:translateX(-50%);font-size:30px;font-weight:800;letter-spacing:1px;opacity:0;transition:opacity .35s;pointer-events:none;text-shadow:0 2px 10px rgba(0,0,0,.7)}
   #hitflash{position:fixed;inset:0;pointer-events:none;opacity:0}
   @keyframes hudpulse{0%{transform:scale(1)}40%{transform:scale(1.22)}100%{transform:scale(1)}}
   #hud b.pulse{display:inline-block;animation:hudpulse .25s ease-out}
-  #msg{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;background:rgba(12,6,34,.55);padding:20px}
+  #msg{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;background:rgba(12,6,34,.55);padding:20px;overflow-y:auto}
   #msg h1{font-size:42px;margin:0 0 6px;letter-spacing:2px}
-  #msg p{max-width:520px;line-height:1.6;color:#e8e2ff}
+  #msg p{max-width:540px;line-height:1.6;color:#e8e2ff;margin:6px 0}
   #msg button{pointer-events:auto;margin-top:14px;font-size:18px;padding:12px 28px;border:0;border-radius:12px;background:#ffb454;color:#2a1500;font-weight:700;cursor:pointer}
   #msg button:hover{background:#ffc478}
+  #msg button small{font-weight:400;font-size:12px}
+  #msg button.ghost{background:transparent;color:#ffb454;border:2px solid #ffb454}
+  #msg button.ghost:hover{background:rgba(255,180,84,.15)}
+  .btnRow{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+  .btnRow button{margin-top:10px;padding:10px 18px;font-size:16px}
+  .dailyBtn{background:#54f2ff!important;color:#062a33!important}
+  .dailyBtn:hover{background:#8df5ff!important}
+  .bestLine{font-size:13px;color:#cbb8ff}
+  .verdict{font-size:20px!important;font-weight:700;color:#ffd27a!important}
+  .newbest{color:#54f2ff;font-weight:800}
+  .resTable{border-collapse:collapse;margin:10px auto 4px;background:rgba(10,6,30,.45);border:1px solid rgba(255,255,255,.18);border-radius:10px;overflow:hidden;font-size:15px}
+  .resTable th,.resTable td{padding:5px 14px;text-align:left}
+  .resTable th{color:#ffd27a;font-size:13px;letter-spacing:1px;text-transform:uppercase}
+  .resTable tr.you td{color:#ffb454;font-weight:700}
+  .achTitle{font-size:17px!important;font-weight:700;color:#ffd27a!important;margin-bottom:0!important}
+  .ach{margin:2px 0!important;font-size:14px}
   .hidden{display:none!important}
   #touch{position:fixed;bottom:18px;left:0;right:0;display:none;justify-content:space-between;padding:0 20px;pointer-events:none}
   #joy{width:110px;height:110px;border-radius:50%;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.3);position:relative;pointer-events:auto;touch-action:none}
@@ -26,6 +49,20 @@
   #dashBtn{width:84px;height:84px;border-radius:50%;background:rgba(255,180,84,.35);border:1px solid rgba(255,180,84,.7);color:#fff;font-weight:700;pointer-events:auto;touch-action:none}
   body.touch #touch{display:flex}
   #credit{position:fixed;bottom:8px;right:12px;font-size:11px;color:rgba(255,255,255,.55)}
+  @media (max-width:560px){
+    #hud{padding:8px 10px}
+    #hud .box{font-size:13px;padding:6px 9px}
+    #hud b{font-size:16px}
+    #comboBar{width:72px}
+    #standings{font-size:12px;gap:9px;padding:5px 12px;top:8px}
+    #standings b{font-size:14px}
+    #toast{font-size:22px}
+    #msg h1{font-size:32px}
+    #msg button{font-size:16px;padding:10px 20px}
+    .btnRow button{font-size:14px;padding:9px 13px}
+    .resTable{font-size:13px}
+    .resTable th,.resTable td{padding:4px 9px}
+  }
 </style>
 <script type="importmap">
 {"imports":{
@@ -38,14 +75,22 @@
 <div id="app"></div>
 <div id="hitflash"></div>
 <div id="hud">
-  <div class="box">Score <b id="score">0</b><br>Crystals <b id="crystals">0 / 12</b></div>
+  <div class="box">Score <b id="score">0</b><br>Crystals <b id="crystals">0 / 16</b><br>Combo <b id="combo">×1</b><div id="comboBar"><div id="comboFill"></div></div><span id="fx"></span></div>
   <div class="box" style="text-align:right">Time <b id="time">180</b>s<br>Shields <b id="shields">◆◆◆</b></div>
 </div>
+<div id="standings"><span><span class="dot" style="background:#ffb454"></span>You <b id="stYou">0</b></span><span><span class="dot" style="background:#ff3fd8"></span>Vex <b id="stA">0</b></span><span><span class="dot" style="background:#9be15d"></span>Moss <b id="stB">0</b></span></div>
+<div id="toast"></div>
 <div id="msg">
   <h1>AETHER DRIFT</h1>
-  <p>Pilot the skiff across the floating isles. Collect <b>12 lumen crystals</b> before the storm timer runs out — reach the far gate with 8+ for a time bonus. Sentry orbs knock you off course and cost a shield. You have 3 shields.</p>
+  <p>Race two rival salvagers across the floating isles. Grab <b>12 lumen crystals</b> — gold ones count triple — before the storm timer runs out, then reach the far gate with 8+ for a time bonus. Chain pickups for combo multipliers, snag power-ups, and don't let the sentry orbs knock your 3 shields off.</p>
   <p>WASD / arrows to steer · Space to dash · touch joystick on mobile</p>
-  <button id="startBtn">Start run</button>
+  <div class="btnRow">
+    <button data-action="mode" data-mode="calm">Calm<br><small>200s · gentle rivals</small></button>
+    <button data-action="mode" data-mode="storm">Storm<br><small>180s · classic</small></button>
+    <button data-action="mode" data-mode="tempest">Tempest<br><small>150s · brutal</small></button>
+  </div>
+  <button data-action="daily" class="dailyBtn">Daily Run — today's course</button>
+  <p id="titleBest" class="bestLine"></p>
 </div>
 <div id="touch">
   <div id="joy"><div id="joyKnob"></div></div>

@@ -5,9 +5,18 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-const RUN_SECONDS = 180;
-const CRYSTAL_TOTAL = 12;
-const GATE_NEED = 8;
+const CRYSTAL_TOTAL = 12;        // crystal meshes per run
+const GOLDEN_COUNT = 2;          // of those, golden ones
+const GOLDEN_VALUE = 3;          // count/score value of a golden crystal
+const CRYSTAL_VALUE_TOTAL = (CRYSTAL_TOTAL - GOLDEN_COUNT) + GOLDEN_COUNT * GOLDEN_VALUE; // 16
+const GATE_NEED = 8;             // crystal value needed at the gate for a win
+const COMBO_WINDOW = 6;          // seconds to chain the next pickup
+const COMBO_MULTS = [1, 2, 3, 5]; // multiplier by chain length (1, 2, 3, 4+)
+const MODES = {
+  calm:    { label: 'Calm',    time: 200, sentrySpeed: 0.7,  sentryCount: 4, rivalSpeed: 0.8 },
+  storm:   { label: 'Storm',   time: 180, sentrySpeed: 1.0,  sentryCount: 4, rivalSpeed: 1.0 },
+  tempest: { label: 'Tempest', time: 150, sentrySpeed: 1.35, sentryCount: 5, rivalSpeed: 1.15 },
+};
 
 const PALETTE = {
   skyTop: 0x2b1a5e, skyBottom: 0xff9a5c, fog: 0x6b4a8f,
@@ -15,6 +24,51 @@ const PALETTE = {
   sail: 0xffe3b3, crystal: 0x54f2ff, sentry: 0x2e2a3a, sentryEye: 0xff7b2e,
   pine: 0x1f7a5c, stone: 0x9b93a8, gate: 0xffd27a,
 };
+
+// --- Persistence: one versioned JSON doc, defensive load (save-systems) -----
+// localStorage can throw in private mode / quota-full; every access is wrapped
+// and the game simply plays on without saving if storage is unavailable.
+const SAVE_KEY = 'aether-drift-save-v1';
+function defaultSave() {
+  return { version: 1, best: { calm: [], storm: [], tempest: [], daily: [] }, achievements: [], dailyBest: { date: '', score: 0 } };
+}
+function loadSave() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (raw) {
+      const d = JSON.parse(raw);
+      if (d && typeof d === 'object' && d.version === 1 && d.best && typeof d.best === 'object') {
+        const s = defaultSave();
+        for (const k of Object.keys(s.best)) {
+          if (Array.isArray(d.best[k])) s.best[k] = d.best[k].filter((e) => e && typeof e.score === 'number').slice(0, 5);
+        }
+        if (Array.isArray(d.achievements)) s.achievements = d.achievements.filter((a) => typeof a === 'string');
+        if (d.dailyBest && typeof d.dailyBest.score === 'number') s.dailyBest = { date: String(d.dailyBest.date || ''), score: d.dailyBest.score };
+        return s;
+      }
+    }
+    // Migrate the pre-save-system single best score into the Storm board.
+    const legacy = Number(localStorage.getItem('aether-drift-best') || 0);
+    const s = defaultSave();
+    if (legacy > 0) s.best.storm.push({ score: legacy, crystals: 0, date: '' });
+    return s;
+  } catch { return defaultSave(); }
+}
+const save = loadSave();
+function persistSave() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch { /* storage unavailable: play on */ } }
+function recordScore(boardKey, entry) {
+  const list = save.best[boardKey] || (save.best[boardKey] = []);
+  const prevBest = list.length ? list[0].score : 0;
+  list.push(entry);
+  list.sort((a, b) => b.score - a.score);
+  save.best[boardKey] = list.slice(0, 5);
+  persistSave();
+  return entry.score > prevBest;
+}
+function todayKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 const app = document.getElementById('app');
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -160,6 +214,11 @@ function loadModel(url, fallback, tint, { target = 2, ground = false, alignLongA
 }
 
 // --- World layout -----------------------------------------------------------
+// A course layout is plain data (islands, crystal spots, sentry loops,
+// power-up spots, gate). The default course is hand-placed; the Daily Run
+// generates one from a date seed so it is identical all day (procedural-gen:
+// own the RNG, generate data separate from rendering, keep it valid by
+// construction — a monotone corridor the skiff can always fly).
 const ISLANDS = [
   { x: 0, z: 0, r: 9 }, { x: -14, z: -26, r: 7 }, { x: 12, z: -48, r: 8 },
   { x: -6, z: -74, r: 7 }, { x: 16, z: -100, r: 9 }, { x: 0, z: -128, r: 8 },
@@ -167,19 +226,47 @@ const ISLANDS = [
 ];
 const GATE_POS = new THREE.Vector3(4, 4, -188);
 
-function buildIsland({ x, z, r }) {
-  const g = new THREE.Group();
-  const top = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.82, 1.4, 9), flat(PALETTE.islandTop));
-  top.position.y = -0.7;
-  const rock = new THREE.Mesh(new THREE.ConeGeometry(r * 0.8, r * 1.5, 8), flat(PALETTE.islandRock));
-  rock.rotation.x = Math.PI; rock.position.y = -1.4 - r * 0.7;
-  g.add(top, rock);
-  shadowify(g, true, true);
-  g.position.set(x, 0, z);
-  scene.add(g);
-  return g;
+// Seeded RNG (mulberry32): same seed -> same course, on every device.
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
-ISLANDS.forEach(buildIsland);
+function hashString(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+
+// Islands are rebuilt per course (16 small geometries); materials are shared
+// and only geometry is disposed, so restarts don't leak GPU memory.
+const islandGroup = new THREE.Group();
+scene.add(islandGroup);
+const islandTopMat = flat(PALETTE.islandTop);
+const islandRockMat = flat(PALETTE.islandRock);
+function buildIslands(islands) {
+  while (islandGroup.children.length) {
+    const g = islandGroup.children.pop();
+    g.traverse((n) => { if (n.isMesh) n.geometry.dispose(); });
+    islandGroup.remove(g);
+  }
+  islands.forEach(({ x, z, r }) => {
+    const g = new THREE.Group();
+    const top = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.82, 1.4, 9), islandTopMat);
+    top.position.y = -0.7;
+    const rock = new THREE.Mesh(new THREE.ConeGeometry(r * 0.8, r * 1.5, 8), islandRockMat);
+    rock.rotation.x = Math.PI; rock.position.y = -1.4 - r * 0.7;
+    g.add(top, rock);
+    shadowify(g, true, true);
+    g.position.set(x, 0, z);
+    islandGroup.add(g);
+  });
+}
+buildIslands(ISLANDS); // title-screen backdrop before assets finish loading
 
 // Particle motes drifting in the dusk air
 {
@@ -261,10 +348,13 @@ function edgeFlash(css, strength) {
 
 // --- Game state -------------------------------------------------------------
 const state = {
-  running: false, score: 0, crystals: 0, shields: 3,
-  timeLeft: RUN_SECONDS, dashCooldown: 0, invulnerable: 0,
-  best: Number(localStorage.getItem('aether-drift-best') || 0),
+  running: false, score: 0, crystals: 0, playerMeshes: 0, shields: 3,
+  timeLeft: MODES.storm.time, dashCooldown: 0, invulnerable: 0,
+  comboChain: 0, comboTimer: 0, comboMult: 1, maxComboMult: 1,
+  magnetT: 0, freezeT: 0,
 };
+let currentMode = 'storm';
+let isDaily = false;
 const skiff = new THREE.Group();
 skiff.rotation.order = 'YXZ'; // yaw, then pitch, then roll (banking around local forward)
 skiff.position.set(0, 2.2, 4);
@@ -283,6 +373,243 @@ const SENTRY_LOOPS = [
   { cx: -4, cz: -136, r: 10, speed: 0.55 }, { cx: 4, cz: -168, r: 9, speed: 0.48 },
 ];
 
+// Shared materials so golden/power-up tinting is a cheap material swap on
+// cloned meshes (geometry stays shared with the prototypes).
+const crystalMat = flat(PALETTE.crystal, { emissive: 0x18c8e8, emissiveIntensity: 1.4 });
+const goldCrystalMat = flat(0xffd24a, { emissive: 0xffaa00, emissiveIntensity: 1.7 });
+const POWERUP_MATS = {
+  magnet: flat(0xb46bff, { emissive: 0x8a3cff, emissiveIntensity: 1.5 }),
+  shield: flat(0x4dff88, { emissive: 0x18c85a, emissiveIntensity: 1.5 }),
+  freeze: flat(0x7ae0ff, { emissive: 0x2ea8ff, emissiveIntensity: 1.5 }),
+};
+const pinePool = [];
+const pillarPool = [];
+const powerupMeshes = [];
+
+// Hand-placed course (normal modes). Golden pair = the two farthest spots.
+const DEFAULT_LAYOUT = {
+  islands: ISLANDS,
+  crystals: CRYSTAL_SPOTS.map(([x, z], i) => ({ x, z, y: 2.4 + (i % 3) * 0.5, gold: i >= CRYSTAL_TOTAL - GOLDEN_COUNT })),
+  sentries: [...SENTRY_LOOPS, { cx: 0, cz: -110, r: 11, speed: 0.5 }],
+  powerups: [
+    { x: -12, z: -28, type: 'magnet' }, { x: 14, z: -98, type: 'shield' },
+    { x: -4, z: -126, type: 'freeze' }, { x: 6, z: -172, type: 'magnet' },
+  ],
+  gate: { x: 4, z: -188 },
+};
+
+// Daily course: same corridor shape, generated from the date seed. Islands
+// march monotonically down -Z with flyable gaps, so the course is valid by
+// construction (no unreachable crystal, gate always past the last island).
+function generateDailyLayout(dateStr) {
+  const rng = mulberry32(hashString('aether-drift-daily-' + dateStr));
+  const islands = [{ x: 0, z: 0, r: 9 }];
+  let z = 0;
+  for (let i = 1; i < 8; i++) {
+    z -= 22 + rng() * 8;
+    islands.push({ x: Math.round((rng() * 2 - 1) * 16), z: Math.round(z), r: 6.5 + rng() * 4 });
+  }
+  const crystals = [];
+  const perIsland = [0, 2, 2, 1, 2, 2, 1, 2]; // sums to 12
+  islands.forEach((isl, i) => {
+    for (let k = 0; k < perIsland[i]; k++) {
+      const a = rng() * Math.PI * 2, d = isl.r * (0.25 + rng() * 0.5);
+      crystals.push({ x: Math.round(isl.x + Math.cos(a) * d), z: Math.round(isl.z + Math.sin(a) * d), y: 2.2 + rng() * 1.2, gold: false });
+    }
+  });
+  [...crystals].sort((a, b) => a.z - b.z).slice(0, GOLDEN_COUNT).forEach((c) => { c.gold = true; });
+  const sentries = [2, 4, 5, 7, 6].map((i) => ({ cx: islands[i].x, cz: islands[i].z - 6, r: 9 + rng() * 4, speed: 0.4 + rng() * 0.2 }));
+  const types = ['magnet', 'shield', 'freeze', 'magnet'];
+  const powerups = [1, 3, 5, 6].map((i, k) => ({ x: islands[i].x + Math.round((rng() * 2 - 1) * 3), z: islands[i].z + Math.round((rng() * 2 - 1) * 3), type: types[k] }));
+  const last = islands[islands.length - 1];
+  return { islands, crystals, sentries, powerups, gate: { x: Math.round(last.x * 0.5), z: last.z - 12 } };
+}
+
+function updateSentryVisibility() {
+  const n = MODES[currentMode].sentryCount;
+  sentries.forEach((s, i) => { s.visible = i < n; });
+}
+
+// Push a layout into the pooled scene objects. Called on every run start, so
+// it also serves as the per-run reset for crystals/sentries/power-ups.
+function applyLayout(layout) {
+  buildIslands(layout.islands);
+  GATE_POS.set(layout.gate.x, 4, layout.gate.z);
+  if (gateMesh) gateMesh.position.copy(GATE_POS);
+  crystalMeshes.forEach((c, i) => {
+    const s = layout.crystals[i];
+    c.position.set(s.x, s.y, s.z);
+    c.userData.taken = false;
+    c.userData.gold = !!s.gold;
+    c.userData.value = s.gold ? GOLDEN_VALUE : 1;
+    c.userData.baseY = s.y;
+    c.visible = true;
+    const mat = s.gold ? goldCrystalMat : crystalMat;
+    c.traverse((n) => { if (n.isMesh) n.material = mat; });
+    c.scale.setScalar(s.gold ? 1.18 : 1);
+  });
+  sentries.forEach((s, i) => {
+    const loop = layout.sentries[i % layout.sentries.length];
+    s.userData = { ...loop, phase: s.userData.phase ?? Math.random() * Math.PI * 2 };
+  });
+  pinePool.forEach((p, idx) => {
+    const isl = layout.islands[idx % layout.islands.length];
+    const k = Math.floor(idx / layout.islands.length);
+    if (k >= 3) { p.visible = false; return; }
+    p.visible = true;
+    const a = idx * 2.1;
+    p.position.set(isl.x + Math.cos(a) * isl.r * 0.55, 0, isl.z + Math.sin(a) * isl.r * 0.55);
+    p.scale.setScalar(0.8 + (idx % 3) * 0.25);
+  });
+  pillarPool.forEach((p, idx) => {
+    const isl = layout.islands[idx * 2];
+    if (!isl) { p.visible = false; return; }
+    p.visible = true;
+    p.position.set(isl.x - isl.r * 0.4, 0, isl.z + isl.r * 0.3);
+  });
+  powerupMeshes.forEach((p, i) => {
+    const s = layout.powerups[i];
+    if (!s) { p.visible = false; return; }
+    p.visible = true;
+    p.position.set(s.x, 2.6, s.z);
+    p.userData = { type: s.type, taken: false, baseY: 2.6 };
+    const mat = POWERUP_MATS[s.type];
+    p.traverse((n) => { if (n.isMesh) n.material = mat; });
+  });
+  updateSentryVisibility();
+}
+
+// --- Rival AI skiffs ----------------------------------------------------------
+// Layered per the game-ai skill: perceive/decide on a 5 Hz timer (nearest
+// unclaimed crystal, goldens weighted by skill), steer every frame with
+// priority truncation (sentry repulsion spends the force budget first, then
+// seek + wander), plus an anti-stuck guard that retargets after 2 s without
+// closing distance. Rivals cruise at crystal altitude, which keeps them clear
+// of the islands below.
+const RIVAL_DEFS = [
+  { name: 'Vex', color: 0xff3fd8, css: '#ff3fd8', speed: 11.5, skill: 1.0 },
+  { name: 'Moss', color: 0x9be15d, css: '#9be15d', speed: 10.2, skill: 0.7 },
+];
+const rivals = [];
+function createRivals(skiffProto) {
+  RIVAL_DEFS.forEach((def, i) => {
+    const group = new THREE.Group();
+    group.rotation.order = 'YXZ';
+    const model = skiffProto.clone();
+    const mat = flat(def.color, { emissive: def.color, emissiveIntensity: 0.25 });
+    model.traverse((n) => { if (n.isMesh) { n.material = mat; n.castShadow = true; } });
+    group.add(model);
+    group.position.set(i === 0 ? -5 : 5, 2.4, 7);
+    scene.add(group);
+    rivals.push({
+      ...def, group, vel: new THREE.Vector3(), crystals: 0,
+      target: null, retargetT: 0.1 + i * 0.1, wanderPhase: Math.random() * Math.PI * 2,
+      stuckT: 0, lastDist: Infinity, boostT: 0, turnSmooth: 0,
+    });
+  });
+}
+function rivalPickTarget(r) {
+  let best = null, bestScore = Infinity, second = null, secondScore = Infinity;
+  for (const c of crystalMeshes) {
+    if (c.userData.taken) continue;
+    const score = r.group.position.distanceTo(c.position) - (c.userData.gold ? 14 * r.skill : 0);
+    if (score < bestScore) { second = best; secondScore = bestScore; best = c; bestScore = score; }
+    else if (score < secondScore) { second = c; secondScore = score; }
+  }
+  // Lower-skill rivals sometimes settle for the second-best crystal.
+  if (second && Math.random() > r.skill) return second;
+  return best;
+}
+const _rv = new THREE.Vector3();
+function updateRivals(dt) {
+  const mode = MODES[currentMode];
+  for (const r of rivals) {
+    r.retargetT -= dt;
+    if (r.retargetT <= 0 || (r.target && r.target.userData.taken)) {
+      r.target = rivalPickTarget(r);
+      r.retargetT = 0.2;
+      r.lastDist = Infinity; r.stuckT = 0;
+    }
+    const targetPos = r.target ? r.target.position : GATE_POS;
+    _rv.copy(targetPos).sub(r.group.position);
+    const dist = _rv.length();
+    if (dist < r.lastDist - 0.05) r.stuckT = 0; else r.stuckT += dt;
+    r.lastDist = dist;
+    if (r.stuckT > 2) { r.target = rivalPickTarget(r); r.boostT = 0.8; r.stuckT = 0; r.lastDist = Infinity; }
+    r.boostT = Math.max(0, r.boostT - dt);
+    const speed = r.speed * mode.rivalSpeed * (r.boostT > 0 ? 1.5 : 1);
+    _rv.normalize().multiplyScalar(speed);
+    r.wanderPhase += dt * 1.7;
+    _rv.x += Math.sin(r.wanderPhase) * 1.6 * (1.3 - r.skill);
+    _rv.z += Math.cos(r.wanderPhase * 0.8) * 1.2 * (1.3 - r.skill);
+    for (const s of sentries) {
+      if (!s.visible) continue;
+      const d = r.group.position.distanceTo(s.position);
+      if (d < 5 && d > 0.01) _rv.add(tmpV.copy(r.group.position).sub(s.position).setY(0).normalize().multiplyScalar((5 - d) * 3));
+    }
+    r.vel.lerp(_rv, 1 - Math.exp(-2.2 * dt));
+    r.group.position.addScaledVector(r.vel, dt);
+    const cruiseY = (r.target ? r.target.position.y : 3) + Math.sin(clock.elapsedTime * 1.6 + r.wanderPhase) * 0.25;
+    r.group.position.y += (cruiseY - r.group.position.y) * (1 - Math.exp(-2 * dt));
+    r.group.position.x = THREE.MathUtils.clamp(r.group.position.x, -42, 42);
+    r.group.position.z = THREE.MathUtils.clamp(r.group.position.z, -196, 12);
+    if (r.vel.lengthSq() > 0.5) {
+      const targetYaw = Math.atan2(r.vel.x, r.vel.z);
+      let dy = targetYaw - r.group.rotation.y;
+      while (dy > Math.PI) dy -= Math.PI * 2;
+      while (dy < -Math.PI) dy += Math.PI * 2;
+      r.turnSmooth += (dy - r.turnSmooth) * (1 - Math.exp(-5 * dt));
+      r.group.rotation.y += r.turnSmooth * Math.min(1, dt * 3);
+      r.group.rotation.z += (-r.turnSmooth * 0.5 - r.group.rotation.z) * (1 - Math.exp(-5 * dt));
+    }
+    if (r.target && !r.target.userData.taken && r.group.position.distanceTo(r.target.position) < 2.2) {
+      collectCrystal(r.target, r);
+    }
+  }
+  // Separation so the two rivals don't fly through each other.
+  if (rivals.length === 2) {
+    const a = rivals[0].group.position, b = rivals[1].group.position;
+    const d = a.distanceTo(b);
+    if (d < 3 && d > 0.01) {
+      _rv.copy(a).sub(b).setY(0).normalize().multiplyScalar((3 - d) * 0.5);
+      a.add(_rv); b.sub(_rv);
+    }
+  }
+}
+
+// Shared pickup: the player gets combo scoring, rivals just bank the value.
+function collectCrystal(c, who) {
+  c.userData.taken = true; c.visible = false;
+  const value = c.userData.value || 1;
+  if (who === 'player') {
+    state.crystals += value;
+    state.playerMeshes++;
+    state.comboChain = state.comboTimer > 0 ? state.comboChain + 1 : 1;
+    state.comboTimer = COMBO_WINDOW;
+    const mult = COMBO_MULTS[Math.min(state.comboChain, COMBO_MULTS.length) - 1];
+    state.comboMult = mult;
+    state.maxComboMult = Math.max(state.maxComboMult, mult);
+    state.score += 100 * value * mult;
+    spawnBurst(c.position, c.userData.gold ? 0xffd24a : PALETTE.crystal, c.userData.gold ? 18 : 10, 3.2, 0.5);
+    pulseHud('crystals'); pulseHud('score');
+    if (c.userData.gold) showToast('GOLDEN CRYSTAL +3!', '#ffd24a');
+    else if (mult > 1) showToast(`COMBO ×${mult}`, '#54f2ff');
+  } else {
+    who.crystals += value;
+    spawnBurst(c.position, who.color, 8, 3, 0.45);
+    who.target = null; who.retargetT = 0;
+  }
+  updateHud();
+}
+
+const ACHIEVEMENTS = {
+  perfect: { name: 'Perfect Run', desc: 'Win with all 3 shields' },
+  speed: { name: 'Speed Demon', desc: 'Finish with 60s+ to spare' },
+  haul: { name: 'Full Haul', desc: 'Collect every crystal' },
+  combo: { name: 'Combo King', desc: 'Reach a ×5 combo' },
+  champion: { name: 'Champion', desc: 'Beat both rivals' },
+};
+
 async function buildAssets() {
   const [skiffModel, crystalProto, sentryProto, pineProto, pillarProto, gateModel] = await Promise.all([
     loadModel('models/skiff.glb', fallbackSkiff, PALETTE.wood, { target: 2.6, alignLongAxisZ: true }),
@@ -293,34 +620,30 @@ async function buildAssets() {
     loadModel('models/gate.glb', fallbackGate, PALETTE.stone, { target: 7.2, matOpts: { emissive: 0xffb84d, emissiveIntensity: 0.35 } }),
   ]);
   skiff.add(skiffModel);
-  CRYSTAL_SPOTS.forEach(([x, z], i) => {
+  createRivals(skiffModel);
+  // One shared crystal material so golden tinting is a per-mesh swap.
+  crystalProto.traverse((n) => { if (n.isMesh) n.material = crystalMat; });
+  for (let i = 0; i < CRYSTAL_TOTAL; i++) {
     const c = crystalProto.clone();
-    c.position.set(x, 2.4 + (i % 3) * 0.5, z);
-    c.userData.taken = false;
+    c.userData = { taken: false, gold: false, value: 1, baseY: 2.4 };
     scene.add(c); crystalMeshes.push(c);
-  });
-  SENTRY_LOOPS.forEach((loop) => {
+  }
+  for (let i = 0; i < 5; i++) { // pool of 5; modes use 4 or 5
     const s = sentryProto.clone();
-    s.userData = { ...loop, phase: Math.random() * Math.PI * 2 };
+    s.userData = { cx: 0, cz: -60, r: 10, speed: 0.5, phase: Math.random() * Math.PI * 2 };
     scene.add(s); sentries.push(s);
-  });
-  ISLANDS.forEach(({ x, z, r }, i) => {
-    for (let k = 0; k < 3; k++) {
-      const p = pineProto.clone();
-      const a = (i * 3 + k) * 2.1;
-      p.position.set(x + Math.cos(a) * r * 0.55, 0, z + Math.sin(a) * r * 0.55);
-      p.scale.setScalar(0.8 + ((i + k) % 3) * 0.25);
-      scene.add(p);
-    }
-    if (i % 2 === 0) {
-      const pil = pillarProto.clone();
-      pil.position.set(x - r * 0.4, 0, z + r * 0.3);
-      scene.add(pil);
-    }
-  });
+  }
+  for (let i = 0; i < 24; i++) { const p = pineProto.clone(); scene.add(p); pinePool.push(p); }
+  for (let i = 0; i < 8; i++) { const p = pillarProto.clone(); scene.add(p); pillarPool.push(p); }
+  for (let i = 0; i < 4; i++) {
+    const p = crystalProto.clone();
+    p.scale.setScalar(0.8);
+    p.userData = { type: 'magnet', taken: false, baseY: 2.6 };
+    scene.add(p); powerupMeshes.push(p);
+  }
   gateMesh = gateModel;
-  gateMesh.position.copy(GATE_POS);
   scene.add(gateMesh);
+  applyLayout(DEFAULT_LAYOUT);
 }
 
 // --- Input ------------------------------------------------------------------
@@ -349,53 +672,128 @@ if ('ontouchstart' in window) {
 
 // --- HUD / flow -------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
-const hudCache = { score: -1, crystals: -1, time: -1, shields: -1 };
+const hudCache = { score: -1, crystals: -1, time: -1, shields: -1, combo: -1, comboPct: -1, stYou: -1, stA: -1, stB: -1, fx: '' };
 function updateHud() {
   // Only touch the DOM when a displayed value actually changed.
   if (hudCache.score !== state.score) { hudCache.score = state.score; $('score').textContent = state.score; }
-  if (hudCache.crystals !== state.crystals) { hudCache.crystals = state.crystals; $('crystals').textContent = `${state.crystals} / ${CRYSTAL_TOTAL}`; }
+  if (hudCache.crystals !== state.crystals) { hudCache.crystals = state.crystals; $('crystals').textContent = `${state.crystals} / ${CRYSTAL_VALUE_TOTAL}`; }
   const tLeft = Math.max(0, Math.ceil(state.timeLeft));
   if (hudCache.time !== tLeft) { hudCache.time = tLeft; $('time').textContent = tLeft; }
   if (hudCache.shields !== state.shields) {
     hudCache.shields = state.shields;
     $('shields').textContent = '◆'.repeat(Math.max(0, state.shields)) + '◇'.repeat(3 - Math.max(0, state.shields));
   }
+  if (hudCache.combo !== state.comboMult) { hudCache.combo = state.comboMult; $('combo').textContent = `×${state.comboMult}`; }
+  const pct = Math.round(Math.max(0, state.comboTimer) / COMBO_WINDOW * 100);
+  if (hudCache.comboPct !== pct) { hudCache.comboPct = pct; $('comboFill').style.transform = `scaleX(${pct / 100})`; }
+  if (hudCache.stYou !== state.crystals) { hudCache.stYou = state.crystals; $('stYou').textContent = state.crystals; }
+  const ra = rivals[0] ? rivals[0].crystals : 0, rb = rivals[1] ? rivals[1].crystals : 0;
+  if (hudCache.stA !== ra) { hudCache.stA = ra; $('stA').textContent = ra; }
+  if (hudCache.stB !== rb) { hudCache.stB = rb; $('stB').textContent = rb; }
+  const fxParts = [];
+  if (state.magnetT > 0) fxParts.push(`MAGNET ${Math.ceil(state.magnetT)}s`);
+  if (state.freezeT > 0) fxParts.push(`FREEZE ${Math.ceil(state.freezeT)}s`);
+  const fx = fxParts.join(' · ');
+  if (hudCache.fx !== fx) { hudCache.fx = fx; $('fx').textContent = fx; }
 }
 function pulseHud(id) {
   if (REDUCED_MOTION) return;
   const el = $(id); if (!el) return;
   el.classList.remove('pulse'); void el.offsetWidth; el.classList.add('pulse');
 }
+let toastT = 0;
+function showToast(text, color = '#fff') {
+  const el = $('toast'); if (!el) return;
+  el.textContent = text; el.style.color = color; el.style.opacity = '1';
+  toastT = 1.6;
+}
 function endRun(won) {
   state.running = false;
   if (won) state.score += Math.ceil(state.timeLeft) * 10;
-  state.best = Math.max(state.best, state.score);
-  localStorage.setItem('aether-drift-best', String(state.best));
+  const racers = [
+    { name: 'You', crystals: state.crystals, css: '#ffb454' },
+    ...rivals.map((r) => ({ name: r.name, crystals: r.crystals, css: r.css })),
+  ].sort((a, b) => b.crystals - a.crystals);
+  const playerRank = racers.findIndex((r) => r.name === 'You') + 1;
+  const beatRivals = rivals.every((r) => state.crystals > r.crystals);
+  const earned = [];
+  if (won && state.shields === 3) earned.push('perfect');
+  if (won && state.timeLeft >= 60) earned.push('speed');
+  if (state.playerMeshes >= CRYSTAL_TOTAL) earned.push('haul');
+  if (state.maxComboMult >= 5) earned.push('combo');
+  if (beatRivals) earned.push('champion');
+  const newly = earned.filter((id) => !save.achievements.includes(id));
+  newly.forEach((id) => save.achievements.push(id));
+  const boardKey = isDaily ? 'daily' : currentMode;
+  const isBest = recordScore(boardKey, { score: state.score, crystals: state.crystals, date: todayKey() });
+  if (isDaily && state.score > save.dailyBest.score) save.dailyBest = { date: todayKey(), score: state.score };
+  persistSave();
+  const rows = racers.map((r, i) => `<tr${r.name === 'You' ? ' class="you"' : ''}><td>${i + 1}.</td><td><span class="dot" style="background:${r.css}"></span>${r.name}</td><td>${r.crystals}</td></tr>`).join('');
+  const topRows = save.best[boardKey].map((e, i) => `<tr><td>${i + 1}.</td><td>${e.score}</td><td>${e.crystals}◆</td><td>${e.date || ''}</td></tr>`).join('');
+  const achHtml = newly.length
+    ? `<p class="achTitle">🏅 New achievement${newly.length > 1 ? 's' : ''}!</p>` + newly.map((id) => `<p class="ach"><b>${ACHIEVEMENTS[id].name}</b> — ${ACHIEVEMENTS[id].desc}</p>`).join('')
+    : '';
+  const verdict = beatRivals ? '🏆 You beat both rivals!' : (playerRank === 1 ? 'Dead heat at the top!' : `${racers[0].name} takes this run.`);
   const msg = $('msg');
   msg.innerHTML = `<h1>${won ? 'RUN COMPLETE' : 'RUN OVER'}</h1>
-    <p>Score <b>${state.score}</b> · Crystals ${state.crystals}/${CRYSTAL_TOTAL} · Best ${state.best}</p>
-    <button id="againBtn">Play again</button>`;
+    <p class="verdict">${verdict}</p>
+    <p>Score <b>${state.score}</b>${isBest ? ' <span class="newbest">NEW BEST!</span>' : ''} · Crystals ${state.crystals}/${CRYSTAL_VALUE_TOTAL}</p>
+    <table class="resTable"><tr><th colspan="3">Standings</th></tr>${rows}</table>
+    ${achHtml}
+    <table class="resTable"><tr><th colspan="4">${isDaily ? 'Daily' : MODES[currentMode].label} top 5</th></tr>${topRows}</table>
+    <div class="btnRow"><button data-action="again">Play again</button><button data-action="title" class="ghost">Change mode</button></div>`;
   msg.classList.remove('hidden');
-  $('againBtn').addEventListener('click', startRun);
 }
-function startRun() {
-  state.running = true; state.score = 0; state.crystals = 0; state.shields = 3;
-  state.timeLeft = RUN_SECONDS; state.dashCooldown = 0; state.invulnerable = 0;
+function startRun(modeKey = currentMode, daily = false) {
+  currentMode = MODES[modeKey] ? modeKey : 'storm';
+  isDaily = daily;
+  applyLayout(daily ? generateDailyLayout(todayKey()) : DEFAULT_LAYOUT);
+  state.running = true; state.score = 0; state.crystals = 0; state.playerMeshes = 0; state.shields = 3;
+  state.timeLeft = MODES[currentMode].time; state.dashCooldown = 0; state.invulnerable = 0;
+  state.comboChain = 0; state.comboTimer = 0; state.comboMult = 1; state.maxComboMult = 1;
+  state.magnetT = 0; state.freezeT = 0;
   skiff.position.set(0, 2.2, 4); skiff.rotation.set(0, Math.PI, 0);
   velocity.set(0, 0, 0); turnSmooth = 0;
+  rivals.forEach((r, i) => {
+    r.crystals = 0; r.target = null; r.retargetT = 0.1 + i * 0.1; r.vel.set(0, 0, 0);
+    r.group.position.set(i === 0 ? -5 : 5, 2.4, 7); r.group.rotation.set(0, Math.PI, 0);
+    r.lastDist = Infinity; r.stuckT = 0; r.boostT = 0; r.turnSmooth = 0;
+  });
   trauma = 0; flash = 0; if (flashEl) flashEl.style.opacity = '0';
   snapCamera(); // hard-cut the follow so a restart never slingshots the camera
-  crystalMeshes.forEach((c) => { c.visible = true; c.userData.taken = false; });
   $('msg').classList.add('hidden');
   updateHud();
 }
-$('startBtn').addEventListener('click', startRun);
+// Title screen: capture the static markup once, restore it on demand. One
+// delegated click handler survives the innerHTML swaps (title <-> results).
+const titleHTML = $('msg').innerHTML;
+function refreshTitleBest() {
+  const el = $('titleBest'); if (!el) return;
+  const bestOf = (k) => (save.best[k][0] ? save.best[k][0].score : 0);
+  el.innerHTML = `Best — Calm ${bestOf('calm')} · Storm ${bestOf('storm')} · Tempest ${bestOf('tempest')}` +
+    (save.dailyBest.score ? `<br>Daily best (${save.dailyBest.date}): ${save.dailyBest.score}` : '');
+}
+function showTitle() {
+  const msg = $('msg');
+  msg.innerHTML = titleHTML;
+  msg.classList.remove('hidden');
+  refreshTitleBest();
+}
+$('msg').addEventListener('click', (e) => {
+  const btn = e.target.closest('button'); if (!btn) return;
+  const a = btn.dataset.action;
+  if (a === 'mode') startRun(btn.dataset.mode, false);
+  else if (a === 'daily') startRun('storm', true);
+  else if (a === 'again') startRun(currentMode, isDaily);
+  else if (a === 'title') showTitle();
+});
 
 // --- Main loop --------------------------------------------------------------
 const velocity = new THREE.Vector3();
 const clock = new THREE.Clock();
 const tmpV = new THREE.Vector3();
 let turnSmooth = 0;
+let sentryTime = 0; // patrol clock; pauses while Time Freeze is active
 
 // Chase-camera scratch state (allocated once, reused every frame)
 const UP = new THREE.Vector3(0, 1, 0);
@@ -417,14 +815,23 @@ function animate() {
   const dt = Math.min(clock.getDelta(), 0.05);
   const t = clock.elapsedTime;
 
-  // Sentry patrols always animate (title screen backdrop too)
+  // Sentry patrols always animate (title screen backdrop too). Patrol phase
+  // accumulates in sentryTime so a Time Freeze pauses them in place.
+  if (state.freezeT <= 0) sentryTime += dt;
   sentries.forEach((s) => {
+    if (!s.visible) return;
     const { cx, cz, r, speed, phase } = s.userData;
-    const a = t * speed + phase;
-    s.position.set(cx + Math.cos(a) * r, 2.6 + Math.sin(t * 1.3 + phase) * 0.4, cz + Math.sin(a) * r);
+    const a = sentryTime * speed * MODES[currentMode].sentrySpeed + phase;
+    s.position.set(cx + Math.cos(a) * r, 2.6 + Math.sin(sentryTime * 1.3 + phase) * 0.4, cz + Math.sin(a) * r);
     s.rotation.y = -a;
   });
-  crystalMeshes.forEach((c, i) => { c.rotation.y += dt * 1.6; c.position.y += Math.sin(t * 2 + i) * dt * 0.35; });
+  crystalMeshes.forEach((c, i) => { c.rotation.y += dt * 1.6; c.position.y = c.userData.baseY + Math.sin(t * 2 + i) * 0.3; });
+  powerupMeshes.forEach((p) => {
+    if (p.userData.taken) return;
+    p.rotation.y += dt * 2;
+    p.position.y = p.userData.baseY + Math.sin(t * 2.4 + p.position.x) * 0.25;
+  });
+  if (toastT > 0) { toastT -= dt; if (toastT <= 0) $('toast').style.opacity = '0'; }
   if (gateMesh) gateMesh.rotation.z += dt * 0.25;
   updateBursts(dt);
   if (flash > 0 && flashEl) { flash = Math.max(0, flash - dt * 1.8); flashEl.style.opacity = flash.toFixed(3); }
@@ -433,6 +840,12 @@ function animate() {
     state.timeLeft -= dt;
     state.dashCooldown = Math.max(0, state.dashCooldown - dt);
     state.invulnerable = Math.max(0, state.invulnerable - dt);
+    state.magnetT = Math.max(0, state.magnetT - dt);
+    state.freezeT = Math.max(0, state.freezeT - dt);
+    if (state.comboTimer > 0) {
+      state.comboTimer -= dt;
+      if (state.comboTimer <= 0) { state.comboChain = 0; state.comboMult = 1; state.comboTimer = 0; }
+    }
 
     const fwd = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) - joyVec.y;
     const turn = (keys.KeyA || keys.ArrowLeft ? 1 : 0) - (keys.KeyD || keys.ArrowRight ? 1 : 0) - joyVec.x;
@@ -452,20 +865,29 @@ function animate() {
     skiff.position.x = THREE.MathUtils.clamp(skiff.position.x, -42, 42);
     skiff.position.z = THREE.MathUtils.clamp(skiff.position.z, -196, 12);
 
-    // Crystal pickup
-    crystalMeshes.forEach((c) => {
-      if (!c.userData.taken && c.position.distanceTo(skiff.position) < 2.2) {
-        c.userData.taken = true; c.visible = false;
-        state.crystals++; state.score += 100; updateHud();
-        spawnBurst(c.position, PALETTE.crystal, 10, 3.2, 0.5); // small tier: sparkle + HUD pulse
-        pulseHud('crystals');
+    // Magnet power-up: nearby crystals drift toward the skiff (x/z only;
+    // the bob owns y via baseY).
+    if (state.magnetT > 0) {
+      for (const c of crystalMeshes) {
+        if (c.userData.taken) continue;
+        const d = c.position.distanceTo(skiff.position);
+        if (d < 9 && d > 0.01) {
+          tmpV.copy(skiff.position).sub(c.position).setY(0).normalize();
+          c.position.addScaledVector(tmpV, Math.min(d, 7 * dt));
+        }
       }
+    }
+    // Crystal pickup (shared with rivals; player path adds combo scoring)
+    crystalMeshes.forEach((c) => {
+      if (!c.userData.taken && c.position.distanceTo(skiff.position) < 2.2) collectCrystal(c, 'player');
     });
-    // Sentry hit
+    // Sentry hit (hidden pool sentries must never collide)
     if (state.invulnerable === 0) {
       for (const s of sentries) {
+        if (!s.visible) continue;
         if (s.position.distanceTo(skiff.position) < 2.0) {
           state.shields--; state.invulnerable = 1.5;
+          state.comboChain = 0; state.comboTimer = 0; state.comboMult = 1; // a hit breaks the chain
           velocity.add(tmpV.copy(skiff.position).sub(s.position).setY(0).normalize().multiplyScalar(16));
           updateHud();
           addTrauma(0.45); edgeFlash(FLASH_RED, 0.85); // medium tier: shake + red edge flash
@@ -475,6 +897,24 @@ function animate() {
         }
       }
     }
+    // Power-up pickup (player only; rivals ignore them)
+    if (state.running) {
+      for (const p of powerupMeshes) {
+        if (p.userData.taken || !p.visible) continue;
+        if (p.position.distanceTo(skiff.position) < 2.4) {
+          p.userData.taken = true; p.visible = false;
+          const type = p.userData.type;
+          if (type === 'magnet') { state.magnetT = 8; showToast('MAGNET!', '#d9a8ff'); }
+          else if (type === 'shield') { state.shields = Math.min(3, state.shields + 1); showToast('SHIELD +1', '#4dff88'); }
+          else if (type === 'freeze') { state.freezeT = 5; showToast('TIME FREEZE!', '#7ae0ff'); }
+          spawnBurst(p.position, POWERUP_MATS[type].color.getHex(), 14, 3.6, 0.6);
+          pulseHud('shields');
+          updateHud();
+        }
+      }
+    }
+    // Rival racers
+    if (state.running) updateRivals(dt);
     // Finish gate
     if (state.running && skiff.position.distanceTo(GATE_POS) < 4.2) {
       spawnBurst(GATE_POS, PALETTE.gate, 42, 6.5, 0.9); // large tier: gold burst + flash
@@ -527,4 +967,5 @@ window.addEventListener('resize', () => {
 });
 
 snapCamera();
+refreshTitleBest();
 buildAssets().then(() => { updateHud(); animate(); });
