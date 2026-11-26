@@ -490,7 +490,7 @@ buildIslands(ISLANDS); // title-screen backdrop before assets finish loading
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  scene.add(new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xffe0b3, size: 0.35, transparent: true, opacity: 0.8 })));
+  scene.add(new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xffe0b3, size: 0.35, map: makeStarTexture(), transparent: true, opacity: 0.8, alphaTest: 0.01, depthWrite: false })));
 }
 
 // --- Feedback: pooled particle bursts + trauma shake + edge flash -----------
@@ -508,6 +508,7 @@ pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
 pGeo.setAttribute('color', new THREE.BufferAttribute(pCol, 3));
 const burstPoints = new THREE.Points(pGeo, new THREE.PointsMaterial({
   size: 0.32, vertexColors: true, transparent: true, depthWrite: false,
+  map: makeStarTexture(),
   blending: THREE.AdditiveBlending, sizeAttenuation: true,
 }));
 burstPoints.frustumCulled = false;
@@ -700,7 +701,7 @@ function applyLayout(layout) {
 // of the islands below.
 const RIVAL_DEFS = [
   { name: 'Vex', color: 0xff3fd8, css: '#ff3fd8', speed: 11.5, skill: 1.0 },
-  { name: 'Moss', color: 0x9be15d, css: '#9be15d', speed: 10.2, skill: 0.7 },
+  { name: 'Moss', color: 0x9be15d, css: '#9be15d', speed: 10.9, skill: 0.85 },
 ];
 const rivals = [];
 function createRivals(skiffProto) {
