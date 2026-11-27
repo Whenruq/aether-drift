@@ -19,10 +19,10 @@ const MODES = {
 };
 
 const PALETTE = {
-  skyTop: 0x2b1a5e, skyBottom: 0xff9a5c, fog: 0x191440,
-  islandTop: 0x3f9e6e, islandRock: 0x8a6f5a, wood: 0x9a6a3f,
-  sail: 0xffe3b3, crystal: 0x54f2ff, sentry: 0x2e2a3a, sentryEye: 0xff7b2e,
-  pine: 0x1f7a5c, stone: 0x9b93a8, gate: 0xffd27a,
+  skyTop: 0x6fb7ff, skyBottom: 0xffd9a8, fog: 0xd8c2f0,
+  islandTop: 0x63d67f, islandRock: 0xc79b74, wood: 0xb07a45,
+  sail: 0xfff3d6, crystal: 0x6ff3ff, sentry: 0x4a4460, sentryEye: 0xff8b3d,
+  pine: 0x35b573, stone: 0xbfb6cc, gate: 0xffd98a,
 };
 
 // --- Persistence: one versioned JSON doc, defensive load (save-systems) -----
@@ -30,7 +30,7 @@ const PALETTE = {
 // and the game simply plays on without saving if storage is unavailable.
 const SAVE_KEY = 'aether-drift-save-v1';
 function defaultSave() {
-  return { version: 1, best: { calm: [], storm: [], tempest: [], daily: [] }, achievements: [], dailyBest: { date: '', score: 0 } };
+  return { version: 1, best: { calm: [], storm: [], tempest: [], daily: [] }, achievements: [], dailyBest: { date: '', score: 0 }, skin: 0 };
 }
 function loadSave() {
   try {
@@ -44,6 +44,7 @@ function loadSave() {
         }
         if (Array.isArray(d.achievements)) s.achievements = d.achievements.filter((a) => typeof a === 'string');
         if (d.dailyBest && typeof d.dailyBest.score === 'number') s.dailyBest = { date: String(d.dailyBest.date || ''), score: d.dailyBest.score };
+        if (Number.isInteger(d.skin)) s.skin = Math.min(5, Math.max(0, d.skin));
         return s;
       }
     }
@@ -76,20 +77,20 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.15;
+renderer.toneMappingExposure = 1.3;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 app.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(PALETTE.fog, 60, 220);
+scene.fog = new THREE.Fog(PALETTE.fog, 70, 260);
 
 const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 600);
 
 // --- Galaxy sky: fbm nebula dome + twinkling starfield ---------------------
-// Palette follows the reference image: deep navy space, violet -> purple ->
-// magenta nebula clouds, electric-blue wisps, and a warm gold glow around a
-// bright galactic core. The core sits toward -Z (down the course) a few
+// Bright daytime-dusk take on the reference image: soft sky-blue base,
+// pastel lavender/pink nebula clouds, cyan wisps, and a warm gold sun glow
+// around a bright core. The core sits toward -Z (down the course) a few
 // degrees above the horizon so it shows on the title screen, whose camera
 // looks down -Z; a tilted galactic band sweeps through it.
 const CORE_DIR = new THREE.Vector3(0.18, 0.07, -1).normalize();
@@ -101,13 +102,13 @@ const skyMat = new THREE.ShaderMaterial({
   uniforms: {
     coreDir: { value: CORE_DIR },
     bandNormal: { value: BAND_NORMAL },
-    colBase: { value: new THREE.Color(0x050510) },
-    colViolet: { value: new THREE.Color(0x3a0f63) },
-    colPurple: { value: new THREE.Color(0x7b2d8b) },
-    colMagenta: { value: new THREE.Color(0xe0409a) },
-    colBlue: { value: new THREE.Color(0x3590ff) },
-    colGold: { value: new THREE.Color(0xff9a3c) },
-    colCore: { value: new THREE.Color(0xfff0c8) },
+    colBase: { value: new THREE.Color(0x8ec9f0) },
+    colViolet: { value: new THREE.Color(0xb18cff) },
+    colPurple: { value: new THREE.Color(0xd98cff) },
+    colMagenta: { value: new THREE.Color(0xff9ad5) },
+    colBlue: { value: new THREE.Color(0x7fd4ff) },
+    colGold: { value: new THREE.Color(0xffc46b) },
+    colCore: { value: new THREE.Color(0xfff6d8) },
     colHorizon: { value: new THREE.Color(PALETTE.fog) },
   },
   vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
@@ -189,9 +190,9 @@ void main(){
 
   float hor = pow(1.0 - abs(dir.y), 5.0);
   col = mix(col, colHorizon, hor * 0.55);
-  col *= 0.55 + 0.45 * smoothstep(-0.6, 0.15, dir.y);
+  col *= 0.88 + 0.12 * smoothstep(-0.6, 0.15, dir.y);
 
-  gl_FragColor = vec4(col * 1.25, 1.0);
+  gl_FragColor = vec4(col * 1.08, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`,
@@ -251,7 +252,7 @@ const starGeo = new THREE.BufferGeometry();
     if (Math.random() > 0.45 + 0.55 * bandF) continue; // denser along the band
     const coreF = Math.pow(Math.max(d.dot(CORE_DIR), 0), 8);
     const sparkle = Math.random() < 0.015;
-    let bright = (0.55 + 0.45 * bandF) * (0.8 + 0.6 * coreF) * (0.65 + Math.random() * 0.45);
+    let bright = (0.55 + 0.45 * bandF) * (0.8 + 0.6 * coreF) * (0.65 + Math.random() * 0.45) * 0.5; // faint sparkles in the bright sky
     if (sparkle) bright *= 1.35;
     const r = Math.random();
     let cr = 1, cg = 1, cb = 1;
@@ -310,8 +311,8 @@ starfield.frustumCulled = false;
 starfield.renderOrder = -1;
 scene.add(starfield);
 
-scene.add(new THREE.HemisphereLight(0x9390ff, 0x5a3a2e, 0.9));
-const sun = new THREE.DirectionalLight(0xffb37a, 2.2);
+scene.add(new THREE.HemisphereLight(0xcfe8ff, 0xffe0b8, 1.25));
+const sun = new THREE.DirectionalLight(0xffdca8, 2.6);
 const SUN_OFFSET = new THREE.Vector3(-28, 34, -20);
 sun.position.copy(SUN_OFFSET);
 sun.castShadow = true;
@@ -325,7 +326,7 @@ sun.shadow.normalBias = 0.05;
 scene.add(sun);
 scene.add(sun.target);
 // Cool fill from the opposite side (no shadows) to lift shadowed faces.
-const fill = new THREE.DirectionalLight(0x7a8cff, 0.35);
+const fill = new THREE.DirectionalLight(0xa8c8ff, 0.5);
 fill.position.set(30, 18, 40);
 scene.add(fill);
 
@@ -343,13 +344,17 @@ function fallbackSkiff() {
   const g = new THREE.Group();
   const hull = new THREE.Mesh(new THREE.ConeGeometry(0.9, 2.6, 6), flat(PALETTE.wood));
   hull.rotation.x = Math.PI / 2; hull.rotation.z = Math.PI; hull.scale.set(1, 0.55, 1);
+  hull.name = 'hull';
   const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.2, 6), flat(0x6e4a2a));
   mast.position.y = 1.0;
+  mast.name = 'hull';
   const sail = new THREE.Mesh(new THREE.ConeGeometry(0.95, 1.7, 3), flat(PALETTE.sail));
   sail.position.set(0, 1.15, -0.15); sail.scale.set(0.12, 1, 1);
+  sail.name = 'sail';
   const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6),
     flat(0xffc46b, { emissive: 0xff9a3c, emissiveIntensity: 1.6 }));
   lantern.position.set(0, 0.45, 1.1);
+  lantern.name = 'lantern';
   g.add(hull, mast, sail, lantern);
   return g;
 }
@@ -529,6 +534,22 @@ function spawnBurst(pos, colorHex, count, speed, life) {
     pBaseCol[i * 3] = _c.r; pBaseCol[i * 3 + 1] = _c.g; pBaseCol[i * 3 + 2] = _c.b;
   }
 }
+// Speed-trail puffs emitted at the stern while dashing/turbo (same pool).
+function spawnTrail(fwd) {
+  const skin = SKINS[save.skin] || SKINS[0];
+  _c.setHex(skin.sail);
+  for (let n = 0; n < 2; n++) {
+    const i = pCursor; pCursor = (pCursor + 1) % MAX_PARTICLES;
+    pPos[i * 3] = skiff.position.x - fwd.x * 1.5 + (Math.random() - 0.5) * 0.5;
+    pPos[i * 3 + 1] = skiff.position.y - 0.2 + (Math.random() - 0.5) * 0.4;
+    pPos[i * 3 + 2] = skiff.position.z - fwd.z * 1.5 + (Math.random() - 0.5) * 0.5;
+    pVel[i * 3] = -fwd.x * 3 + (Math.random() - 0.5);
+    pVel[i * 3 + 1] = (Math.random() - 0.5) * 0.6;
+    pVel[i * 3 + 2] = -fwd.z * 3 + (Math.random() - 0.5);
+    pLife[i] = pMaxLife[i] = 0.35 + Math.random() * 0.2;
+    pBaseCol[i * 3] = _c.r; pBaseCol[i * 3 + 1] = _c.g; pBaseCol[i * 3 + 2] = _c.b;
+  }
+}
 function updateBursts(dt) {
   for (let i = 0; i < MAX_PARTICLES; i++) {
     if (pLife[i] <= 0) continue;
@@ -559,18 +580,129 @@ function edgeFlash(css, strength) {
   flash = strength;
 }
 
+// --- Tiny WebAudio synth (no audio assets) ----------------------------------
+// Created lazily on the first user gesture (start button). Every call is
+// guarded so a browser without WebAudio just plays silently.
+let audioCtx = null;
+function ensureAudio() {
+  if (!audioCtx) { try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch { audioCtx = null; } }
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+}
+function beep(freq, dur, { type = 'sine', vol = 0.15, slideTo = null, delay = 0 } = {}) {
+  if (!audioCtx) return;
+  const t0 = audioCtx.currentTime + delay;
+  const osc = audioCtx.createOscillator(), g = audioCtx.createGain();
+  osc.type = type; osc.frequency.setValueAtTime(freq, t0);
+  if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t0 + dur);
+  g.gain.setValueAtTime(vol, t0);
+  g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+  osc.connect(g).connect(audioCtx.destination);
+  osc.start(t0); osc.stop(t0 + dur + 0.02);
+}
+function noiseBurst(dur, vol, freq) {
+  if (!audioCtx) return;
+  const t0 = audioCtx.currentTime;
+  const len = Math.max(1, Math.floor(audioCtx.sampleRate * dur));
+  const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const src = audioCtx.createBufferSource(); src.buffer = buf;
+  const f = audioCtx.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 0.8;
+  f.frequency.setValueAtTime(freq * 0.5, t0);
+  f.frequency.exponentialRampToValueAtTime(freq * 2, t0 + dur * 0.7);
+  const g = audioCtx.createGain(); g.gain.value = vol;
+  src.connect(f).connect(g).connect(audioCtx.destination);
+  src.start(t0);
+}
+const sfx = {
+  dash() { noiseBurst(0.35, 0.22, 900); },
+  pickup(mult) { beep(620 + mult * 70, 0.12, { vol: 0.16 }); },
+  gold() { beep(880, 0.14, { type: 'triangle', vol: 0.2 }); beep(1320, 0.18, { type: 'triangle', vol: 0.16, delay: 0.07 }); },
+  hit() { beep(150, 0.25, { type: 'sawtooth', vol: 0.18, slideTo: 55 }); },
+  itemGet() { beep(520, 0.09, { type: 'square', vol: 0.1 }); beep(780, 0.12, { type: 'square', vol: 0.1, delay: 0.08 }); },
+  shock() { beep(220, 0.3, { type: 'sawtooth', vol: 0.16, slideTo: 60 }); noiseBurst(0.25, 0.15, 500); },
+  snatch() { beep(980, 0.1, { type: 'triangle', vol: 0.16, slideTo: 520 }); },
+  mine() { beep(110, 0.3, { type: 'square', vol: 0.18, slideTo: 40 }); noiseBurst(0.3, 0.2, 300); },
+  turbo() { beep(330, 0.35, { type: 'sawtooth', vol: 0.12, slideTo: 880 }); },
+  finish() { [523, 659, 784, 1047].forEach((f, i) => beep(f, 0.22, { type: 'triangle', vol: 0.16, delay: i * 0.09 })); },
+};
+
+// --- Ship skins (hull + sail colour presets) --------------------------------
+// The Meshy skiff GLB is a single untextured mesh, so two-tone colouring is
+// done in the shader: fragments above the deck line (local Y) take the sail
+// colour, below it the hull colour. The procedural fallback has named
+// hull/sail meshes and gets plain materials instead.
+const SKINS = [
+  { name: 'Classic', hull: 0xd96f2e, sail: 0xffd98a },
+  { name: 'Lagoon', hull: 0x1fa8a0, sail: 0xbffcff },
+  { name: 'Crimson', hull: 0xc23b4e, sail: 0xffe3b3 },
+  { name: 'Violet', hull: 0x7a4fd0, sail: 0xffb3ec },
+  { name: 'Gold', hull: 0xd9a441, sail: 0xfff6d8 },
+  { name: 'Mint', hull: 0x3fbf7f, sail: 0xeafff2 },
+];
+const skinUniforms = {
+  uHull: { value: new THREE.Color(SKINS[0].hull) },
+  uSail: { value: new THREE.Color(SKINS[0].sail) },
+  uYMin: { value: -1 }, uYMax: { value: 1 },
+};
+const skinMat = new THREE.MeshStandardMaterial({ flatShading: true, roughness: 0.8, metalness: 0.05 });
+skinMat.onBeforeCompile = (sh) => {
+  Object.assign(sh.uniforms, skinUniforms);
+  sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying float vSkinY;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSkinY = position.y;');
+  sh.fragmentShader = sh.fragmentShader
+    .replace('#include <common>', '#include <common>\nvarying float vSkinY;\nuniform vec3 uHull;\nuniform vec3 uSail;\nuniform float uYMin;\nuniform float uYMax;')
+    .replace('#include <color_fragment>', '#include <color_fragment>\nfloat skinT = smoothstep(0.53, 0.66, (vSkinY - uYMin) / max(uYMax - uYMin, 0.001));\ndiffuseColor.rgb = mix(uHull, uSail, skinT);');
+};
+const hullMat = flat(SKINS[0].hull);
+const sailMat = flat(SKINS[0].sail, { emissive: SKINS[0].sail, emissiveIntensity: 0.25 });
+let playerModel = null;
+function applySkin() {
+  const skin = SKINS[save.skin] || SKINS[0];
+  skinUniforms.uHull.value.setHex(skin.hull);
+  skinUniforms.uSail.value.setHex(skin.sail);
+  hullMat.color.setHex(skin.hull);
+  sailMat.color.setHex(skin.sail); sailMat.emissive.setHex(skin.sail);
+  if (playerModel) {
+    playerModel.traverse((n) => {
+      if (!n.isMesh) return;
+      if (n.name === 'sail') n.material = sailMat;
+      else if (n.name === 'hull') n.material = hullMat;
+      else if (n.name === 'lantern') { /* keep its glow */ }
+      else {
+        n.geometry.computeBoundingBox();
+        const bb = n.geometry.boundingBox;
+        if (bb) { skinUniforms.uYMin.value = bb.min.y; skinUniforms.uYMax.value = bb.max.y; }
+        n.material = skinMat;
+      }
+    });
+  }
+  const dot = $('youDot');
+  if (dot) dot.style.background = '#' + skin.hull.toString(16).padStart(6, '0');
+  document.querySelectorAll('.skinBtn').forEach((b) => b.classList.toggle('sel', Number(b.dataset.skin) === save.skin));
+}
+
 // --- Game state -------------------------------------------------------------
+const BASE_SPEED = 13;
+const DASH_MULT = 1.8, DASH_TIME = 1.2, DASH_CD = 2.2; // burst 1.2s, then 2.2s recharge
+const TURBO_MULT = 1.6, TURBO_TIME = 3;
+const SLOW_MULT = 0.45, SLOW_TIME = 3.5;
 const state = {
   running: false, score: 0, crystals: 0, playerMeshes: 0, shields: 3,
-  timeLeft: MODES.storm.time, dashCooldown: 0, invulnerable: 0,
+  timeLeft: MODES.storm.time, invulnerable: 0,
+  dashT: 0, dashCd: 0, turboT: 0, slowT: 0, item: null,
   comboChain: 0, comboTimer: 0, comboMult: 1, maxComboMult: 1,
   magnetT: 0, freezeT: 0,
+  finishPending: false, finishWon: false, finishRealT: 0,
 };
+const finalStretchAnnounced = new Set();
 let currentMode = 'storm';
 let isDaily = false;
 const skiff = new THREE.Group();
 skiff.rotation.order = 'YXZ'; // yaw, then pitch, then roll (banking around local forward)
 skiff.position.set(0, 2.2, 4);
+skiff.rotation.y = Math.PI; // bow toward -Z (down the course); title camera sits behind
 scene.add(skiff);
 
 const crystalMeshes = [];
@@ -588,8 +720,8 @@ const SENTRY_LOOPS = [
 
 // Shared materials so golden/power-up tinting is a cheap material swap on
 // cloned meshes (geometry stays shared with the prototypes).
-const crystalMat = flat(PALETTE.crystal, { emissive: 0x18c8e8, emissiveIntensity: 1.4 });
-const goldCrystalMat = flat(0xffd24a, { emissive: 0xffaa00, emissiveIntensity: 1.7 });
+const crystalMat = flat(PALETTE.crystal, { emissive: 0x18c8e8, emissiveIntensity: 1.9 });
+const goldCrystalMat = flat(0xffd24a, { emissive: 0xffaa00, emissiveIntensity: 2.1 });
 const POWERUP_MATS = {
   magnet: flat(0xb46bff, { emissive: 0x8a3cff, emissiveIntensity: 1.5 }),
   shield: flat(0x4dff88, { emissive: 0x18c85a, emissiveIntensity: 1.5 }),
@@ -599,6 +731,24 @@ const pinePool = [];
 const pillarPool = [];
 const powerupMeshes = [];
 
+// --- Attack items (separate from the instant power-ups above) ---------------
+// Floating orbs grant a held item; the holder fires it with E / the ITEM
+// button. Rivals can pick up and use them too. Orbs respawn so the course
+// never runs dry.
+const ITEM_DEFS = {
+  shock: { name: 'Shockwave', color: 0xb46bff, css: '#d9a8ff' },
+  snatch: { name: 'Crystal Snatch', color: 0xff5d8f, css: '#ff9ac0' },
+  mine: { name: 'Sky Mine', color: 0xff7043, css: '#ffb08a' },
+  turbo: { name: 'Turbo', color: 0xffc93c, css: '#ffd98a' },
+};
+const ITEM_MATS = {};
+for (const [k, d] of Object.entries(ITEM_DEFS)) {
+  ITEM_MATS[k] = flat(d.color, { emissive: d.color, emissiveIntensity: 1.6 });
+}
+const itemOrbs = [];
+const mines = [];
+const ITEM_RESPAWN = 12;
+
 // Hand-placed course (normal modes). Golden pair = the two farthest spots.
 const DEFAULT_LAYOUT = {
   islands: ISLANDS,
@@ -607,6 +757,11 @@ const DEFAULT_LAYOUT = {
   powerups: [
     { x: -12, z: -28, type: 'magnet' }, { x: 14, z: -98, type: 'shield' },
     { x: -4, z: -126, type: 'freeze' }, { x: 6, z: -172, type: 'magnet' },
+  ],
+  items: [
+    { x: -6, z: -36, type: 'turbo' }, { x: 10, z: -62, type: 'shock' },
+    { x: -2, z: -84, type: 'mine' }, { x: 12, z: -116, type: 'snatch' },
+    { x: -10, z: -144, type: 'shock' }, { x: 2, z: -162, type: 'turbo' },
   ],
   gate: { x: 4, z: -188 },
 };
@@ -634,8 +789,10 @@ function generateDailyLayout(dateStr) {
   const sentries = [2, 4, 5, 7, 6].map((i) => ({ cx: islands[i].x, cz: islands[i].z - 6, r: 9 + rng() * 4, speed: 0.4 + rng() * 0.2 }));
   const types = ['magnet', 'shield', 'freeze', 'magnet'];
   const powerups = [1, 3, 5, 6].map((i, k) => ({ x: islands[i].x + Math.round((rng() * 2 - 1) * 3), z: islands[i].z + Math.round((rng() * 2 - 1) * 3), type: types[k] }));
+  const itemTypes = ['turbo', 'shock', 'mine', 'snatch', 'shock', 'turbo'];
+  const items = [1, 2, 3, 4, 5, 6].map((i, k) => ({ x: islands[i].x + Math.round((rng() * 2 - 1) * 4), z: islands[i].z - 8, type: itemTypes[k] }));
   const last = islands[islands.length - 1];
-  return { islands, crystals, sentries, powerups, gate: { x: Math.round(last.x * 0.5), z: last.z - 12 } };
+  return { islands, crystals, sentries, powerups, items, gate: { x: Math.round(last.x * 0.5), z: last.z - 12 } };
 }
 
 function updateSentryVisibility() {
@@ -689,6 +846,16 @@ function applyLayout(layout) {
     const mat = POWERUP_MATS[s.type];
     p.traverse((n) => { if (n.isMesh) n.material = mat; });
   });
+  itemOrbs.forEach((o, i) => {
+    const s = (layout.items || [])[i];
+    if (!s) { o.visible = false; return; }
+    o.visible = true;
+    o.position.set(s.x, 2.6, s.z);
+    o.userData = { type: s.type, taken: false, respawnT: 0, baseY: 2.6 };
+    const mat = ITEM_MATS[s.type];
+    o.traverse((n) => { if (n.isMesh) n.material = mat; });
+  });
+  mines.forEach((m) => { m.active = false; m.mesh.visible = false; });
   updateSentryVisibility();
 }
 
@@ -718,6 +885,7 @@ function createRivals(skiffProto) {
       ...def, group, vel: new THREE.Vector3(), crystals: 0,
       target: null, retargetT: 0.1 + i * 0.1, wanderPhase: Math.random() * Math.PI * 2,
       stuckT: 0, lastDist: Infinity, boostT: 0, turnSmooth: 0,
+      item: null, itemT: 0, slowT: 0, turboT: 0,
     });
   });
 }
@@ -742,20 +910,38 @@ const _rv = new THREE.Vector3();
 function updateRivals(dt) {
   const mode = MODES[currentMode];
   for (const r of rivals) {
+    r.slowT = Math.max(0, r.slowT - dt);
+    r.turboT = Math.max(0, r.turboT - dt);
+    // Item use: checked twice a second, fired when it actually helps.
+    r.itemT -= dt;
+    if (r.item && r.itemT <= 0) {
+      r.itemT = 0.5;
+      const opps = opponentsOf(r);
+      const lead = leaderOf(opps);
+      const behindBy = racerCrystals(lead) - r.crystals;
+      if (r.item === 'shock' && behindBy >= 2) useItem(r);
+      else if (r.item === 'snatch' && behindBy >= 1 && racerCrystals(lead) >= 2) useItem(r);
+      else if (r.item === 'turbo' && behindBy >= 2) useItem(r);
+      else if (r.item === 'mine' && opps.some((o) => racerPos(o).distanceTo(r.group.position) < 9 && racerPos(o).z > r.group.position.z)) useItem(r);
+    }
     r.retargetT -= dt;
     if (r.retargetT <= 0 || (r.target && r.target.userData.taken)) {
       r.target = rivalPickTarget(r);
       r.retargetT = 0.2;
       r.lastDist = Infinity; r.stuckT = 0;
     }
-    const targetPos = r.target ? r.target.position : GATE_POS;
+    let targetPos = r.target ? r.target.position : GATE_POS;
+    if (!r.item) {
+      const orb = nearestOrb(r.group.position, 12);
+      if (orb) targetPos = orb.position; // detour to grab an item orb
+    }
     _rv.copy(targetPos).sub(r.group.position);
     const dist = _rv.length();
     if (dist < r.lastDist - 0.05) r.stuckT = 0; else r.stuckT += dt;
     r.lastDist = dist;
     if (r.stuckT > 2) { r.target = rivalPickTarget(r); r.boostT = 0.8; r.stuckT = 0; r.lastDist = Infinity; }
     r.boostT = Math.max(0, r.boostT - dt);
-    const speed = r.speed * mode.rivalSpeed * (r.boostT > 0 ? 1.5 : 1);
+    const speed = r.speed * mode.rivalSpeed * (r.boostT > 0 ? 1.5 : 1) * (r.turboT > 0 ? TURBO_MULT : 1) * (r.slowT > 0 ? SLOW_MULT : 1);
     _rv.normalize().multiplyScalar(speed);
     r.wanderPhase += dt * 1.7;
     _rv.x += Math.sin(r.wanderPhase) * 1.6 * (1.3 - r.skill);
@@ -782,6 +968,12 @@ function updateRivals(dt) {
     }
     if (r.target && !r.target.userData.taken && r.group.position.distanceTo(r.target.position) < 2.2) {
       collectCrystal(r.target, r);
+    }
+    if (!r.item) {
+      const orb = nearestOrb(r.group.position, 2.4);
+      if (orb && grantItem(r, orb.userData.type)) {
+        orb.userData.taken = true; orb.visible = false; orb.userData.respawnT = ITEM_RESPAWN;
+      }
     }
   }
   // Separation so the two rivals don't fly through each other.
@@ -810,14 +1002,111 @@ function collectCrystal(c, who) {
     state.score += 100 * value * mult;
     spawnBurst(c.position, c.userData.gold ? 0xffd24a : PALETTE.crystal, c.userData.gold ? 18 : 10, 3.2, 0.5);
     pulseHud('crystals'); pulseHud('score');
-    if (c.userData.gold) showToast('GOLDEN CRYSTAL +3!', '#ffd24a');
-    else if (mult > 1) showToast(`COMBO ×${mult}`, '#54f2ff');
+    if (c.userData.gold) { showToast('GOLDEN CRYSTAL +3!', '#ffd24a'); sfx.gold(); }
+    else { if (mult > 1) showToast(`COMBO ×${mult}`, '#54f2ff'); sfx.pickup(mult); }
   } else {
     who.crystals += value;
     spawnBurst(c.position, who.color, 8, 3, 0.45);
     who.target = null; who.retargetT = 0;
   }
   updateHud();
+  const fsKey = who === 'player' ? 'player' : who.name;
+  const fsTotal = who === 'player' ? state.crystals : who.crystals;
+  if (fsTotal >= 12 && !finalStretchAnnounced.has(fsKey)) {
+    finalStretchAnnounced.add(fsKey);
+    showToast(who === 'player' ? 'FINAL STRETCH!' : `FINAL STRETCH — ${who.name}!`, '#ffd98a');
+  }
+}
+
+// --- Item effects -----------------------------------------------------------
+// `who` is 'player' or a rival object. Effects resolve opponents explicitly.
+function racerPos(who) { return who === 'player' ? skiff.position : who.group.position; }
+function racerCrystals(who) { return who === 'player' ? state.crystals : who.crystals; }
+function addCrystals(who, delta) {
+  if (who === 'player') state.crystals = Math.max(0, state.crystals + delta);
+  else who.crystals = Math.max(0, who.crystals + delta);
+}
+function applySlow(who, secs) {
+  if (who === 'player') {
+    state.slowT = Math.max(state.slowT, secs);
+    showToast('SLOWED!', '#ff9ac0'); addTrauma(0.25);
+  } else who.slowT = Math.max(who.slowT, secs);
+}
+function opponentsOf(who) { return who === 'player' ? rivals.slice() : ['player', ...rivals.filter((r) => r !== who)]; }
+function leaderOf(list) { return list.reduce((best, w) => (racerCrystals(w) > racerCrystals(best) ? w : best), list[0]); }
+function grantItem(who, type) {
+  if (who === 'player') {
+    if (state.item) return false;
+    state.item = type;
+    showToast(ITEM_DEFS[type].name.toUpperCase() + '!', ITEM_DEFS[type].css);
+    sfx.itemGet();
+  } else {
+    if (who.item) return false;
+    who.item = type;
+  }
+  updateHud();
+  return true;
+}
+function useItem(who) {
+  const type = who === 'player' ? state.item : who.item;
+  if (!type) return;
+  if (who === 'player') state.item = null; else who.item = null;
+  const pos = racerPos(who);
+  const opps = opponentsOf(who);
+  if (type === 'shock') {
+    opps.forEach((o) => applySlow(o, SLOW_TIME));
+    spawnBurst(pos, ITEM_DEFS.shock.color, 26, 5, 0.6);
+    if (who === 'player') { showToast('SHOCKWAVE!', ITEM_DEFS.shock.css); sfx.shock(); }
+  } else if (type === 'snatch') {
+    const target = leaderOf(opps);
+    if (target && racerCrystals(target) > 0) {
+      addCrystals(target, -1); addCrystals(who, 1);
+      spawnBurst(racerPos(target), ITEM_DEFS.snatch.color, 14, 3.5, 0.5);
+      if (who === 'player') { showToast('SNATCHED +1!', ITEM_DEFS.snatch.css); sfx.snatch(); }
+      if (target === 'player') { showToast('SNATCHED FROM YOU!', ITEM_DEFS.snatch.css); sfx.snatch(); }
+    } else if (who === 'player') showToast('NOTHING TO SNATCH', '#ffffff');
+  } else if (type === 'mine') {
+    const m = mines.find((x) => !x.active);
+    if (m) {
+      m.active = true; m.owner = who; m.armT = 1; m.life = 20;
+      m.mesh.position.copy(pos); m.mesh.position.y = 2.2; m.mesh.visible = true;
+      spawnBurst(pos, ITEM_DEFS.mine.color, 8, 2, 0.4);
+    }
+    if (who === 'player') { showToast('MINE DROPPED', ITEM_DEFS.mine.css); sfx.itemGet(); }
+  } else if (type === 'turbo') {
+    if (who === 'player') { state.turboT = TURBO_TIME; showToast('TURBO!', ITEM_DEFS.turbo.css); sfx.turbo(); }
+    else who.turboT = TURBO_TIME;
+    spawnBurst(pos, ITEM_DEFS.turbo.color, 16, 4, 0.5);
+  }
+  updateHud();
+}
+function nearestOrb(pos, maxDist) {
+  let best = null, bd = maxDist;
+  for (const o of itemOrbs) {
+    if (o.userData.taken || !o.visible) continue;
+    const d = o.position.distanceTo(pos);
+    if (d < bd) { bd = d; best = o; }
+  }
+  return best;
+}
+function updateMines(dt) {
+  for (const m of mines) {
+    if (!m.active) continue;
+    m.armT = Math.max(0, m.armT - dt);
+    m.life -= dt;
+    if (m.life <= 0) { m.active = false; m.mesh.visible = false; continue; }
+    m.core.scale.setScalar(1 + Math.sin(clock.elapsedTime * 6) * 0.18);
+    if (m.armT > 0) continue;
+    for (const who of ['player', ...rivals]) {
+      if (racerPos(who).distanceTo(m.mesh.position) < 2.3) {
+        m.active = false; m.mesh.visible = false;
+        spawnBurst(m.mesh.position, ITEM_DEFS.mine.color, 22, 5, 0.6);
+        applySlow(who, 3);
+        if (who === 'player') { addTrauma(0.45); edgeFlash(FLASH_RED, 0.7); sfx.mine(); showToast('MINE HIT!', ITEM_DEFS.mine.css); }
+        break;
+      }
+    }
+  }
 }
 
 const ACHIEVEMENTS = {
@@ -838,6 +1127,7 @@ async function buildAssets() {
     loadModel('models/gate.glb', fallbackGate, PALETTE.stone, { target: 7.2, matOpts: { emissive: 0xffb84d, emissiveIntensity: 0.35 } }),
   ]);
   skiff.add(skiffModel);
+  playerModel = skiffModel;
   createRivals(skiffModel);
   // One shared crystal material so golden tinting is a per-mesh swap.
   crystalProto.traverse((n) => { if (n.isMesh) n.material = crystalMat; });
@@ -861,12 +1151,36 @@ async function buildAssets() {
   }
   gateMesh = gateModel;
   scene.add(gateMesh);
+  for (let i = 0; i < 6; i++) {
+    const g = new THREE.Group();
+    const core = new THREE.Mesh(new THREE.SphereGeometry(0.55, 12, 10), ITEM_MATS.turbo);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.85, 0.09, 8, 20), ITEM_MATS.turbo);
+    ring.rotation.x = Math.PI / 2.4;
+    shadowify(g, true, false);
+    g.add(core, ring);
+    g.userData = { type: 'turbo', taken: false, respawnT: 0, baseY: 2.6 };
+    scene.add(g); itemOrbs.push(g);
+  }
+  for (let i = 0; i < 6; i++) {
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.IcosahedronGeometry(0.5, 0), flat(0x3a3a44, { metalness: 0.5, roughness: 0.4 }));
+    const core = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 6), flat(0xff4444, { emissive: 0xff2222, emissiveIntensity: 2 }));
+    g.add(body, core);
+    g.visible = false;
+    scene.add(g);
+    mines.push({ mesh: g, core, active: false, owner: null, armT: 0, life: 0 });
+  }
   applyLayout(DEFAULT_LAYOUT);
+  applySkin();
 }
 
 // --- Input ------------------------------------------------------------------
 const keys = {};
-window.addEventListener('keydown', (e) => { keys[e.code] = true; if (e.code === 'Space') e.preventDefault(); });
+window.addEventListener('keydown', (e) => {
+  keys[e.code] = true;
+  if (e.code === 'Space') e.preventDefault();
+  if (e.code === 'KeyE' && state.running && state.item) useItem('player');
+});
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
 window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; joyVec.x = 0; joyVec.y = 0; touchDash = false; });
 
@@ -883,14 +1197,18 @@ if ('ontouchstart' in window) {
     joyVec.x = dx; joyVec.y = dy; setKnob(dx, dy); e.preventDefault();
   }, { passive: false });
   joy.addEventListener('touchend', () => { joyVec.x = 0; joyVec.y = 0; setKnob(0, 0); });
+  joy.addEventListener('touchcancel', () => { joyVec.x = 0; joyVec.y = 0; setKnob(0, 0); });
   const db = document.getElementById('dashBtn');
   db.addEventListener('touchstart', (e) => { touchDash = true; e.preventDefault(); }, { passive: false });
   db.addEventListener('touchend', () => { touchDash = false; });
+  db.addEventListener('touchcancel', () => { touchDash = false; });
+  const ib = document.getElementById('itemBtn');
+  if (ib) ib.addEventListener('touchstart', (e) => { if (state.running && state.item) useItem('player'); e.preventDefault(); }, { passive: false });
 }
 
 // --- HUD / flow -------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
-const hudCache = { score: -1, crystals: -1, time: -1, shields: -1, combo: -1, comboPct: -1, stYou: -1, stA: -1, stB: -1, fx: '' };
+const hudCache = { score: -1, crystals: -1, time: -1, shields: -1, combo: -1, comboPct: -1, stYou: -1, stA: -1, stB: -1, fx: '', item: '', dashPct: -1 };
 function updateHud() {
   // Only touch the DOM when a displayed value actually changed.
   if (hudCache.score !== state.score) { hudCache.score = state.score; $('score').textContent = state.score; }
@@ -911,8 +1229,27 @@ function updateHud() {
   const fxParts = [];
   if (state.magnetT > 0) fxParts.push(`MAGNET ${Math.ceil(state.magnetT)}s`);
   if (state.freezeT > 0) fxParts.push(`FREEZE ${Math.ceil(state.freezeT)}s`);
+  if (state.turboT > 0) fxParts.push(`TURBO ${Math.ceil(state.turboT)}s`);
+  if (state.slowT > 0) fxParts.push(`SLOWED ${Math.ceil(state.slowT)}s`);
   const fx = fxParts.join(' · ');
   if (hudCache.fx !== fx) { hudCache.fx = fx; $('fx').textContent = fx; }
+  const itemName = state.item ? ITEM_DEFS[state.item].name : '—';
+  if (hudCache.item !== itemName) {
+    hudCache.item = itemName;
+    const el = $('item');
+    el.textContent = itemName;
+    el.style.color = state.item ? ITEM_DEFS[state.item].css : '';
+    const ib = $('itemBtn');
+    if (ib) ib.classList.toggle('hasItem', !!state.item);
+  }
+  const dashFrac = state.dashCd > 0 ? 1 - state.dashCd / (DASH_TIME + DASH_CD) : 1;
+  const dashPct = Math.round(dashFrac * 100);
+  if (hudCache.dashPct !== dashPct) {
+    hudCache.dashPct = dashPct;
+    $('dashFill').style.transform = `scaleX(${dashFrac})`;
+    const db = $('dashBtn');
+    if (db) db.style.setProperty('--cd', dashFrac.toFixed(2));
+  }
 }
 function pulseHud(id) {
   if (REDUCED_MOTION) return;
@@ -927,6 +1264,7 @@ function showToast(text, color = '#fff') {
 }
 function endRun(won) {
   state.running = false;
+  state.finishPending = false; // leave slow-mo with the run
   if (won) state.score += Math.ceil(state.timeLeft) * 10;
   const racers = [
     { name: 'You', crystals: state.crystals, css: '#ffb454' },
@@ -963,11 +1301,16 @@ function endRun(won) {
   msg.classList.remove('hidden');
 }
 function startRun(modeKey = currentMode, daily = false) {
+  ensureAudio();
   currentMode = MODES[modeKey] ? modeKey : 'storm';
   isDaily = daily;
   applyLayout(daily ? generateDailyLayout(todayKey()) : DEFAULT_LAYOUT);
   state.running = true; state.score = 0; state.crystals = 0; state.playerMeshes = 0; state.shields = 3;
-  state.timeLeft = MODES[currentMode].time; state.dashCooldown = 0; state.invulnerable = 0;
+  state.timeLeft = MODES[currentMode].time; state.invulnerable = 0;
+  state.dashT = 0; state.dashCd = 0; state.turboT = 0; state.slowT = 0; state.item = null;
+  state.finishPending = false; state.finishWon = false; state.finishRealT = 0;
+  finalStretchAnnounced.clear();
+  camera.fov = 60; camera.updateProjectionMatrix();
   state.comboChain = 0; state.comboTimer = 0; state.comboMult = 1; state.maxComboMult = 1;
   state.magnetT = 0; state.freezeT = 0;
   skiff.position.set(0, 2.2, 4); skiff.rotation.set(0, Math.PI, 0);
@@ -976,6 +1319,7 @@ function startRun(modeKey = currentMode, daily = false) {
     r.crystals = 0; r.target = null; r.retargetT = 0.1 + i * 0.1; r.vel.set(0, 0, 0);
     r.group.position.set(i === 0 ? -5 : 5, 2.4, 7); r.group.rotation.set(0, Math.PI, 0);
     r.lastDist = Infinity; r.stuckT = 0; r.boostT = 0; r.turnSmooth = 0;
+    r.item = null; r.itemT = 0; r.slowT = 0; r.turboT = 0;
   });
   trauma = 0; flash = 0; if (flashEl) flashEl.style.opacity = '0';
   snapCamera(); // hard-cut the follow so a restart never slingshots the camera
@@ -996,14 +1340,17 @@ function showTitle() {
   msg.innerHTML = titleHTML;
   msg.classList.remove('hidden');
   refreshTitleBest();
+  applySkin(); // restore the selected-swatch highlight after the innerHTML swap
 }
 $('msg').addEventListener('click', (e) => {
   const btn = e.target.closest('button'); if (!btn) return;
+  btn.blur(); // keep Space (dash) from re-triggering the focused button
   const a = btn.dataset.action;
   if (a === 'mode') startRun(btn.dataset.mode, false);
   else if (a === 'daily') startRun('storm', true);
   else if (a === 'again') startRun(currentMode, isDaily);
   else if (a === 'title') showTitle();
+  else if (a === 'skin') { save.skin = Number(btn.dataset.skin) || 0; persistSave(); applySkin(); }
 });
 
 // --- Main loop --------------------------------------------------------------
@@ -1022,7 +1369,7 @@ const shakeOffset = new THREE.Vector3();
 let shakeT = 0;
 function snapCamera() {
   focusPoint.copy(skiff.position);
-  camDesired.set(0, 5.5, 10).applyAxisAngle(UP, skiff.rotation.y).add(focusPoint);
+  camDesired.set(0, 5.5, -10).applyAxisAngle(UP, skiff.rotation.y).add(focusPoint);
   camera.position.copy(camDesired);
   lookTarget.set(focusPoint.x, focusPoint.y + 1.2, focusPoint.z);
   camera.lookAt(lookTarget);
@@ -1030,7 +1377,8 @@ function snapCamera() {
 
 function animate() {
   requestAnimationFrame(animate);
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const rawDt = Math.min(clock.getDelta(), 0.05);
+  const dt = rawDt * (state.finishPending ? 0.3 : 1); // finish-gate slow-mo
   const t = clock.elapsedTime;
 
   // Sentry patrols always animate (title screen backdrop too). Patrol phase
@@ -1049,6 +1397,20 @@ function animate() {
     p.rotation.y += dt * 2;
     p.position.y = p.userData.baseY + Math.sin(t * 2.4 + p.position.x) * 0.25;
   });
+  itemOrbs.forEach((o) => {
+    if (o.userData.taken) {
+      if (state.running && o.userData.respawnT > 0) {
+        o.userData.respawnT -= dt;
+        if (o.userData.respawnT <= 0) {
+          o.userData.taken = false; o.visible = true;
+          spawnBurst(o.position, ITEM_MATS[o.userData.type].color.getHex(), 8, 2.5, 0.4);
+        }
+      }
+      return;
+    }
+    o.rotation.y += dt * 1.8;
+    o.position.y = o.userData.baseY + Math.sin(t * 2.2 + o.position.z) * 0.25;
+  });
   if (toastT > 0) { toastT -= dt; if (toastT <= 0) $('toast').style.opacity = '0'; }
   if (gateMesh) gateMesh.rotation.z += dt * 0.25;
   updateBursts(dt);
@@ -1056,7 +1418,10 @@ function animate() {
 
   if (state.running) {
     state.timeLeft -= dt;
-    state.dashCooldown = Math.max(0, state.dashCooldown - dt);
+    state.dashT = Math.max(0, state.dashT - dt);
+    state.dashCd = Math.max(0, state.dashCd - dt);
+    state.turboT = Math.max(0, state.turboT - dt);
+    state.slowT = Math.max(0, state.slowT - dt);
     state.invulnerable = Math.max(0, state.invulnerable - dt);
     state.magnetT = Math.max(0, state.magnetT - dt);
     state.freezeT = Math.max(0, state.freezeT - dt);
@@ -1073,12 +1438,24 @@ function animate() {
     skiff.rotation.y += turnSmooth * dt * 1.7;
     skiff.rotation.z += (-turnSmooth * 0.45 - skiff.rotation.z) * (1 - Math.exp(-6 * dt));
 
-    const dashing = (keys.Space || touchDash) && state.dashCooldown === 0;
-    const speed = dashing ? 26 : 13;
-    if (dashing) state.dashCooldown = 1.6;
+    // Dash: a timed burst (not a one-frame blip) with its own recharge.
+    // dashCd starts at DASH_TIME + DASH_CD so the indicator refills over
+    // the burst + recharge cycle and hits full exactly when ready again.
+    const wantDash = keys.Space || touchDash;
+    if (wantDash && state.dashT === 0 && state.dashCd === 0) {
+      state.dashT = DASH_TIME;
+      state.dashCd = DASH_TIME + DASH_CD;
+      sfx.dash();
+    }
+    const boosting = state.dashT > 0;
+    const speed = BASE_SPEED * (boosting ? DASH_MULT : 1) * (state.turboT > 0 ? TURBO_MULT : 1) * (state.slowT > 0 ? SLOW_MULT : 1);
     tmpV.set(Math.sin(skiff.rotation.y), 0, Math.cos(skiff.rotation.y)).multiplyScalar(fwd * speed);
     velocity.lerp(tmpV, 1 - Math.exp(-4 * dt));
     skiff.position.addScaledVector(velocity, dt);
+    if (boosting || state.turboT > 0) {
+      tmpV.set(Math.sin(skiff.rotation.y), 0, Math.cos(skiff.rotation.y));
+      spawnTrail(tmpV);
+    }
     skiff.position.y = 2.2 + Math.sin(t * 1.8) * 0.18;
     skiff.position.x = THREE.MathUtils.clamp(skiff.position.x, -42, 42);
     skiff.position.z = THREE.MathUtils.clamp(skiff.position.z, -196, 12);
@@ -1109,6 +1486,7 @@ function animate() {
           velocity.add(tmpV.copy(skiff.position).sub(s.position).setY(0).normalize().multiplyScalar(16));
           updateHud();
           addTrauma(0.45); edgeFlash(FLASH_RED, 0.85); // medium tier: shake + red edge flash
+          sfx.hit();
           spawnBurst(skiff.position, PALETTE.sentryEye, 8, 3.5, 0.45);
           pulseHud('shields');
           if (state.shields <= 0) { endRun(false); break; }
@@ -1126,18 +1504,35 @@ function animate() {
           else if (type === 'shield') { state.shields = Math.min(3, state.shields + 1); showToast('SHIELD +1', '#4dff88'); }
           else if (type === 'freeze') { state.freezeT = 5; showToast('TIME FREEZE!', '#7ae0ff'); }
           spawnBurst(p.position, POWERUP_MATS[type].color.getHex(), 14, 3.6, 0.6);
+          sfx.itemGet();
           pulseHud('shields');
           updateHud();
         }
       }
     }
+    // Item orb pickup (player; rivals handled in updateRivals)
+    if (state.running && !state.item) {
+      const orb = nearestOrb(skiff.position, 2.4);
+      if (orb && grantItem('player', orb.userData.type)) {
+        orb.userData.taken = true; orb.visible = false; orb.userData.respawnT = ITEM_RESPAWN;
+        spawnBurst(orb.position, ITEM_MATS[orb.userData.type].color.getHex(), 12, 3, 0.5);
+      }
+    }
+    if (state.running) updateMines(dt);
     // Rival racers
     if (state.running) updateRivals(dt);
-    // Finish gate
-    if (state.running && skiff.position.distanceTo(GATE_POS) < 4.2) {
+    // Finish gate: brief slow-mo, then the results screen
+    if (state.running && !state.finishPending && skiff.position.distanceTo(GATE_POS) < 4.2) {
       spawnBurst(GATE_POS, PALETTE.gate, 42, 6.5, 0.9); // large tier: gold burst + flash
       addTrauma(0.22); edgeFlash(FLASH_GOLD, 0.8);
-      endRun(state.crystals >= GATE_NEED);
+      sfx.finish();
+      state.finishPending = true;
+      state.finishWon = state.crystals >= GATE_NEED;
+      state.finishRealT = 0.9;
+    }
+    if (state.running && state.finishPending) {
+      state.finishRealT -= rawDt;
+      if (state.finishRealT <= 0) endRun(state.finishWon);
     } else if (state.running && state.timeLeft <= 0) {
       endRun(false);
     }
@@ -1151,10 +1546,17 @@ function animate() {
   tmpV.copy(focusPoint).sub(skiff.position);
   if (tmpV.lengthSq() > 36) tmpV.setLength(6);
   focusPoint.copy(skiff.position).add(tmpV);
-  camDesired.set(0, 5.5, 10).applyAxisAngle(UP, skiff.rotation.y).add(focusPoint);
+  camDesired.set(0, 5.5, -10).applyAxisAngle(UP, skiff.rotation.y).add(focusPoint);
   camera.position.lerp(camDesired, 1 - Math.exp(-4.5 * dt));
   lookTarget.lerp(tmpV.copy(focusPoint).setY(focusPoint.y + 1.2), 1 - Math.exp(-7 * dt));
   camera.lookAt(lookTarget);
+
+  // FOV punch while dashing/turbo so the burst reads as speed
+  const targetFov = (!REDUCED_MOTION && state.running && (state.dashT > 0 || state.turboT > 0)) ? 72 : 60;
+  if (Math.abs(camera.fov - targetFov) > 0.05) {
+    camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-8 * dt));
+    camera.updateProjectionMatrix();
+  }
 
   // Trauma shake rides on top of the follow as a temporary offset (visual
   // only): added for the render, removed again so the follow state stays clean.
@@ -1192,4 +1594,5 @@ window.addEventListener('resize', () => {
 
 snapCamera();
 refreshTitleBest();
+applySkin();
 buildAssets().then(() => { updateHud(); animate(); });

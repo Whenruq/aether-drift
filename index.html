@@ -5,25 +5,30 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Aether Drift — Sky-Isle Salvage</title>
 <style>
-  html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#1b1035;font-family:system-ui,sans-serif;color:#fff}
+  html,body{margin:0;padding:0;height:100%;overflow:hidden;background:linear-gradient(#7ec8f7,#ffd9a8);font-family:system-ui,sans-serif;color:#fff}
   #app{position:fixed;inset:0}
   canvas{display:block}
   #hud{position:fixed;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:flex-start;padding:12px 16px;pointer-events:none;text-shadow:0 1px 4px rgba(0,0,0,.6)}
-  #hud .box{background:rgba(10,6,30,.45);border:1px solid rgba(255,255,255,.18);border-radius:10px;padding:8px 12px;font-size:15px;line-height:1.5}
+  #hud .box{background:rgba(35,25,80,.42);border:1px solid rgba(255,255,255,.3);border-radius:10px;padding:8px 12px;font-size:15px;line-height:1.5}
+  #dashBar{width:96px;height:5px;background:rgba(255,255,255,.2);border-radius:3px;margin:3px 0 2px;overflow:hidden}
+  #dashFill{height:100%;width:100%;background:#ffb454;transform:scaleX(1);transform-origin:left}
   #hud b{font-size:19px}
   #comboBar{width:96px;height:5px;background:rgba(255,255,255,.15);border-radius:3px;margin:3px 0 2px;overflow:hidden}
   #comboFill{height:100%;width:100%;background:#54f2ff;transform:scaleX(0);transform-origin:left}
   #fx{font-size:12px;color:#ffd27a}
-  #standings{position:fixed;top:12px;left:50%;transform:translateX(-50%);display:flex;gap:14px;background:rgba(10,6,30,.45);border:1px solid rgba(255,255,255,.18);border-radius:999px;padding:6px 16px;font-size:14px;pointer-events:none;text-shadow:0 1px 4px rgba(0,0,0,.6);white-space:nowrap}
+  #standings{position:fixed;top:12px;left:50%;transform:translateX(-50%);display:flex;gap:14px;background:rgba(35,25,80,.42);border:1px solid rgba(255,255,255,.3);border-radius:999px;padding:6px 16px;font-size:14px;pointer-events:none;text-shadow:0 1px 4px rgba(0,0,0,.6);white-space:nowrap}
   #standings b{font-size:16px}
   .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;vertical-align:baseline}
   #toast{position:fixed;top:20%;left:50%;transform:translateX(-50%);font-size:30px;font-weight:800;letter-spacing:1px;opacity:0;transition:opacity .35s;pointer-events:none;text-shadow:0 2px 10px rgba(0,0,0,.7)}
   #hitflash{position:fixed;inset:0;pointer-events:none;opacity:0}
   @keyframes hudpulse{0%{transform:scale(1)}40%{transform:scale(1.22)}100%{transform:scale(1)}}
   #hud b.pulse{display:inline-block;animation:hudpulse .25s ease-out}
-  #msg{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;background:rgba(12,6,34,.55);padding:20px;overflow-y:auto}
+  #msg{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;background:rgba(70,50,140,.38);padding:20px;overflow-y:auto;text-shadow:0 1px 6px rgba(40,20,90,.45)}
   #msg h1{font-size:42px;margin:0 0 6px;letter-spacing:2px}
-  #msg p{max-width:540px;line-height:1.6;color:#e8e2ff;margin:6px 0}
+  #msg p{max-width:540px;line-height:1.6;color:#fff7e8;margin:6px 0}
+  .skinLabel{font-size:14px!important;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#ffd98a!important;margin:14px 0 2px!important}
+  .skinBtn{width:46px;height:46px;border-radius:50%;padding:0!important;margin-top:6px!important;border:3px solid rgba(255,255,255,.55)!important;cursor:pointer}
+  .skinBtn.sel{border-color:#fff!important;box-shadow:0 0 0 3px #ffb454}
   #msg button{pointer-events:auto;margin-top:14px;font-size:18px;padding:12px 28px;border:0;border-radius:12px;background:#ffb454;color:#2a1500;font-weight:700;cursor:pointer}
   #msg button:hover{background:#ffc478}
   #msg button small{font-weight:400;font-size:12px}
@@ -46,7 +51,10 @@
   #touch{position:fixed;bottom:18px;left:0;right:0;display:none;justify-content:space-between;padding:0 20px;pointer-events:none}
   #joy{width:110px;height:110px;border-radius:50%;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.3);position:relative;pointer-events:auto;touch-action:none}
   #joyKnob{width:48px;height:48px;border-radius:50%;background:rgba(255,255,255,.45);position:absolute;left:31px;top:31px}
-  #dashBtn{width:84px;height:84px;border-radius:50%;background:rgba(255,180,84,.35);border:1px solid rgba(255,180,84,.7);color:#fff;font-weight:700;pointer-events:auto;touch-action:none}
+  #touchBtns{display:flex;gap:12px;align-items:flex-end}
+  #dashBtn{width:84px;height:84px;border-radius:50%;background:conic-gradient(rgba(255,180,84,.9) calc(var(--cd,1)*1turn),rgba(255,180,84,.25) 0);border:1px solid rgba(255,180,84,.8);color:#fff;font-weight:700;pointer-events:auto;touch-action:none;text-shadow:0 1px 3px rgba(0,0,0,.5)}
+  #itemBtn{width:72px;height:72px;border-radius:50%;background:rgba(84,242,255,.3);border:1px solid rgba(84,242,255,.8);color:#fff;font-weight:700;pointer-events:auto;touch-action:none;text-shadow:0 1px 3px rgba(0,0,0,.5)}
+  #itemBtn.hasItem{background:rgba(84,242,255,.75);color:#06333d;text-shadow:none}
   body.touch #touch{display:flex}
   #credit{position:fixed;bottom:8px;right:12px;font-size:11px;color:rgba(255,255,255,.55)}
   @media (max-width:560px){
@@ -75,15 +83,24 @@
 <div id="app"></div>
 <div id="hitflash"></div>
 <div id="hud">
-  <div class="box">Score <b id="score">0</b><br>Crystals <b id="crystals">0 / 16</b><br>Combo <b id="combo">×1</b><div id="comboBar"><div id="comboFill"></div></div><span id="fx"></span></div>
+  <div class="box">Score <b id="score">0</b><br>Crystals <b id="crystals">0 / 16</b><br>Combo <b id="combo">×1</b><div id="comboBar"><div id="comboFill"></div></div>Dash<div id="dashBar"><div id="dashFill"></div></div>Item <b id="item">—</b><br><span id="fx"></span></div>
   <div class="box" style="text-align:right">Time <b id="time">180</b>s<br>Shields <b id="shields">◆◆◆</b></div>
 </div>
-<div id="standings"><span><span class="dot" style="background:#ffb454"></span>You <b id="stYou">0</b></span><span><span class="dot" style="background:#ff3fd8"></span>Vex <b id="stA">0</b></span><span><span class="dot" style="background:#9be15d"></span>Moss <b id="stB">0</b></span></div>
+<div id="standings"><span><span class="dot" id="youDot" style="background:#d96f2e"></span>You <b id="stYou">0</b></span><span><span class="dot" style="background:#ff3fd8"></span>Vex <b id="stA">0</b></span><span><span class="dot" style="background:#9be15d"></span>Moss <b id="stB">0</b></span></div>
 <div id="toast"></div>
 <div id="msg">
   <h1>AETHER DRIFT</h1>
-  <p>Race two rival salvagers across the floating isles. Grab <b>lumen crystals</b> — gold ones count triple — before the storm timer runs out, then reach the far gate with 8+ for a time bonus. Chain pickups for combo multipliers, snag power-ups, and don't let the sentry orbs knock your 3 shields off.</p>
-  <p>WASD / arrows to steer · Space to dash · touch joystick on mobile</p>
+  <p>Race two rival salvagers across the floating isles. Grab <b>lumen crystals</b> — gold ones count triple — before the storm timer runs out, then reach the far gate with 8+ for a time bonus. Chain pickups for combo multipliers, snag power-ups, and grab <b>item orbs</b> to shockwave rivals, snatch their crystals, drop sky mines, or turbo-boost. Don't let the sentry orbs knock your 3 shields off.</p>
+  <p>WASD / arrows to steer · Space to dash · E to use item · touch joystick on mobile</p>
+  <p class="skinLabel">Ship colours</p>
+  <div class="btnRow" id="skinRow">
+    <button data-action="skin" data-skin="0" class="skinBtn" title="Classic" style="background:linear-gradient(135deg,#d96f2e 50%,#ffd98a 50%)"></button>
+    <button data-action="skin" data-skin="1" class="skinBtn" title="Lagoon" style="background:linear-gradient(135deg,#1fa8a0 50%,#bffcff 50%)"></button>
+    <button data-action="skin" data-skin="2" class="skinBtn" title="Crimson" style="background:linear-gradient(135deg,#c23b4e 50%,#ffe3b3 50%)"></button>
+    <button data-action="skin" data-skin="3" class="skinBtn" title="Violet" style="background:linear-gradient(135deg,#7a4fd0 50%,#ffb3ec 50%)"></button>
+    <button data-action="skin" data-skin="4" class="skinBtn" title="Gold" style="background:linear-gradient(135deg,#d9a441 50%,#fff6d8 50%)"></button>
+    <button data-action="skin" data-skin="5" class="skinBtn" title="Mint" style="background:linear-gradient(135deg,#3fbf7f 50%,#eafff2 50%)"></button>
+  </div>
   <div class="btnRow">
     <button data-action="mode" data-mode="calm">Calm<br><small>200s · gentle rivals</small></button>
     <button data-action="mode" data-mode="storm">Storm<br><small>180s · classic</small></button>
@@ -94,7 +111,7 @@
 </div>
 <div id="touch">
   <div id="joy"><div id="joyKnob"></div></div>
-  <button id="dashBtn">DASH</button>
+  <div id="touchBtns"><button id="itemBtn">ITEM</button><button id="dashBtn">DASH</button></div>
 </div>
 <div id="credit">3D models generated with Meshy (CC BY 4.0) · Aether Drift demo</div>
 <script type="module" src="js/game.js"></script>
