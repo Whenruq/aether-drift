@@ -118,7 +118,8 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 app.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(PALETTE.fog, 70, 260);
+const modeFog = new THREE.Fog(PALETTE.fog, 70, 260);
+scene.fog = modeFog;
 
 const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 600);
 
@@ -649,11 +650,13 @@ function updateLivingSky(dt, t) {
 const SKY_DAY = { base: new THREE.Color(0x8ec9f0), horizon: new THREE.Color(PALETTE.fog), sun: new THREE.Color(0xffdca8), zenith: new THREE.Color(0x4a90e8) };
 const SKY_DUSK = { base: new THREE.Color(0x7a6fd0), horizon: new THREE.Color(0xffb38a), sun: new THREE.Color(0xff9a5c), zenith: new THREE.Color(0x3b3f8f) };
 function updateSkyShift(progress) {
-  const k = THREE.MathUtils.clamp(progress, 0, 1);
+  // Calm stays bright daytime: cap the dusk shift so easy mode never dims.
+  const shiftMax = (fogByMode[visMode] && fogByMode[visMode].skyShiftMax != null) ? fogByMode[visMode].skyShiftMax : 1;
+  const k = THREE.MathUtils.clamp(progress, 0, shiftMax);
   skyMat.uniforms.colBase.value.copy(SKY_DAY.base).lerp(SKY_DUSK.base, k);
   skyMat.uniforms.colHorizon.value.copy(SKY_DAY.horizon).lerp(SKY_DUSK.horizon, k);
   skyMat.uniforms.colZenith.value.copy(SKY_DAY.zenith).lerp(SKY_DUSK.zenith, k);
-  scene.fog.color.copy(SKY_DAY.horizon).lerp(SKY_DUSK.horizon, k);
+  modeFog.color.copy(SKY_DAY.horizon).lerp(SKY_DUSK.horizon, k); // modeFog persists even when scene.fog is null (Calm)
   sun.color.copy(SKY_DAY.sun).lerp(SKY_DUSK.sun, k);
 }
 
@@ -662,8 +665,11 @@ function updateSkyShift(progress) {
 // near/far, cloud-sea layer opacity, drifting-cloud opacity, CSS vignette,
 // and bloom strength/threshold. Fog colour still follows updateSkyShift.
 // Title screen always uses the clear (calm) settings.
+// calmClear (Yusron feedback "kurang jernih"): Calm removes fog, cloud sea
+// and vignette entirely, keeps only a whisper of bloom, caps the dusk shift
+// and lifts exposure slightly — easy mode must read crisp, not hazy.
 const fogByMode = {
-  calm:    { near: 200, far: 620, sea: 0.35, cloud: 0.45, vig: 0.08, bloom: 0.35, bloomThr: 0.90, label: 'CLEAR SKIES' },
+  calm:    { fogOff: true, seaVisible: false, sea: 0, cloud: 0.25, vig: 0, bloom: 0.25, bloomThr: 0.95, skyShiftMax: 0.35, exposure: 1.38, label: 'CLEAR SKIES' },
   storm:   { near: 100, far: 340, sea: 0.70, cloud: 0.60, vig: 0.18, bloom: 0.45, bloomThr: 0.85, label: 'LIGHT HAZE' },
   tempest: { near: 60,  far: 230, sea: 1.00, cloud: 0.75, vig: 0.28, bloom: 0.55, bloomThr: 0.85, label: 'HEAVY FOG' },
 };
@@ -671,12 +677,21 @@ let visMode = 'calm';
 function applyVisibility(modeKey) {
   const v = fogByMode[modeKey] || fogByMode.storm;
   visMode = fogByMode[modeKey] ? modeKey : 'storm';
-  scene.fog.near = v.near; scene.fog.far = v.far;
-  for (const m of cloudSea.children) m.material.opacity = (m.userData.baseOpacity ?? 0.4) * v.sea;
+  // Calm (fogOff): detach fog entirely — zero fogging at any distance.
+  // modeFog keeps its colour updated by updateSkyShift, so Storm/Tempest
+  // restore instantly with the right tint when switching back.
+  if (v.fogOff) { scene.fog = null; }
+  else { scene.fog = modeFog; modeFog.near = v.near; modeFog.far = v.far; }
+  cloudSea.visible = v.seaVisible !== false;
+  for (const m of cloudSea.children) m.material.opacity = (m.userData.baseOpacity ?? 0.4) * (v.sea ?? 1);
   if (cloudMatShared) cloudMatShared.opacity = v.cloud;
   const vig = document.getElementById('vignette');
-  if (vig) vig.style.background = `radial-gradient(ellipse at center, rgba(20,10,50,0) 55%, rgba(20,10,50,${v.vig}) 100%)`;
+  if (vig) {
+    vig.style.display = v.vig > 0 ? '' : 'none';
+    vig.style.background = `radial-gradient(ellipse at center, rgba(20,10,50,0) 55%, rgba(20,10,50,${v.vig}) 100%)`;
+  }
   if (bloomPass) { bloomPass.strength = v.bloom; bloomPass.threshold = v.bloomThr; }
+  renderer.toneMappingExposure = v.exposure ?? 1.3;
 }
 
 // --- Floating "+N" pickup text (DOM pool, projected from 3D) ----------------
