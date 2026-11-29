@@ -13,9 +13,9 @@ const GATE_NEED = 8;             // crystal value needed at the gate for a win
 const COMBO_WINDOW = 6;          // seconds to chain the next pickup
 const COMBO_MULTS = [1, 2, 3, 5]; // multiplier by chain length (1, 2, 3, 4+)
 const MODES = {
-  calm:    { label: 'Calm',    time: 200, sentrySpeed: 0.7,  sentryCount: 4, rivalSpeed: 0.8,  paralyze: 1.5 },
-  storm:   { label: 'Storm',   time: 180, sentrySpeed: 1.0,  sentryCount: 4, rivalSpeed: 1.0,  paralyze: 2.0 },
-  tempest: { label: 'Tempest', time: 150, sentrySpeed: 1.35, sentryCount: 5, rivalSpeed: 1.15, paralyze: 2.5 },
+  calm:    { label: 'Calm',    time: 200, sentrySpeed: 0.55, sentryCount: 3, rivalSpeed: 0.7,  paralyze: 1.5, catRange: 28 },
+  storm:   { label: 'Storm',   time: 180, sentrySpeed: 1.0,  sentryCount: 4, rivalSpeed: 1.0,  paralyze: 2.0, catRange: 35 },
+  tempest: { label: 'Tempest', time: 150, sentrySpeed: 1.35, sentryCount: 5, rivalSpeed: 1.15, paralyze: 2.5, catRange: 35 },
 };
 // Sentry hit: knockback impulse + paralyze (Yusron's request). The impulse is
 // an exponentially damped velocity (physics-tuning: impulse + damping, never
@@ -556,8 +556,10 @@ buildIslands(ISLANDS); // title-screen backdrop before assets finish loading
 // Cheap pooled meshes only (no new assets). Clouds drift sideways and wrap;
 // balloons cross high above the course; the mote field below gently falls.
 const clouds = [];
+let cloudMatShared = null;
 {
   const cloudMat = new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.75, roughness: 1, flatShading: true });
+  cloudMatShared = cloudMat;
   for (let i = 0; i < 10; i++) {
     const g = new THREE.Group();
     const puffs = 2 + (i % 3);
@@ -623,6 +625,7 @@ const cloudSea = new THREE.Group();
     m.rotation.x = -Math.PI / 2;
     m.position.set(0, L.y, -90);
     m.userData.speed = L.speed;
+    m.userData.baseOpacity = L.opacity;
     cloudSea.add(m);
   }
   scene.add(cloudSea);
@@ -652,6 +655,28 @@ function updateSkyShift(progress) {
   skyMat.uniforms.colZenith.value.copy(SKY_DAY.zenith).lerp(SKY_DUSK.zenith, k);
   scene.fog.color.copy(SKY_DAY.horizon).lerp(SKY_DUSK.horizon, k);
   sun.color.copy(SKY_DAY.sun).lerp(SKY_DUSK.sun, k);
+}
+
+// --- Visibility by difficulty (Yusron: fog only on hard, easy stays clear) --
+// Every contributor to the "foggy" feel is scaled per difficulty: scene.fog
+// near/far, cloud-sea layer opacity, drifting-cloud opacity, CSS vignette,
+// and bloom strength/threshold. Fog colour still follows updateSkyShift.
+// Title screen always uses the clear (calm) settings.
+const fogByMode = {
+  calm:    { near: 200, far: 620, sea: 0.35, cloud: 0.45, vig: 0.08, bloom: 0.35, bloomThr: 0.90, label: 'CLEAR SKIES' },
+  storm:   { near: 100, far: 340, sea: 0.70, cloud: 0.60, vig: 0.18, bloom: 0.45, bloomThr: 0.85, label: 'LIGHT HAZE' },
+  tempest: { near: 60,  far: 230, sea: 1.00, cloud: 0.75, vig: 0.28, bloom: 0.55, bloomThr: 0.85, label: 'HEAVY FOG' },
+};
+let visMode = 'calm';
+function applyVisibility(modeKey) {
+  const v = fogByMode[modeKey] || fogByMode.storm;
+  visMode = fogByMode[modeKey] ? modeKey : 'storm';
+  scene.fog.near = v.near; scene.fog.far = v.far;
+  for (const m of cloudSea.children) m.material.opacity = (m.userData.baseOpacity ?? 0.4) * v.sea;
+  if (cloudMatShared) cloudMatShared.opacity = v.cloud;
+  const vig = document.getElementById('vignette');
+  if (vig) vig.style.background = `radial-gradient(ellipse at center, rgba(20,10,50,0) 55%, rgba(20,10,50,${v.vig}) 100%)`;
+  if (bloomPass) { bloomPass.strength = v.bloom; bloomPass.threshold = v.bloomThr; }
 }
 
 // --- Floating "+N" pickup text (DOM pool, projected from 3D) ----------------
@@ -1231,7 +1256,7 @@ function placeCats(layout) {
   catToastShown = false;
 }
 function catFireInterval() {
-  const scale = currentMode === 'calm' ? 1.3 : currentMode === 'tempest' ? 0.75 : 1;
+  const scale = currentMode === 'calm' ? 1.6 : currentMode === 'tempest' ? 0.75 : 1;
   return (CAT_FIRE_MIN + Math.random() * (CAT_FIRE_MAX - CAT_FIRE_MIN)) * scale;
 }
 function launchYarn(cat, who) {
@@ -1281,7 +1306,7 @@ function updateCatLaunchers(dt, t) {
     cat.cooldown -= dt;
     if (cat.cooldown > 0) continue;
     // Pick the nearest racer in range (game-ai: cheap perceive step).
-    let best = null, bd = CAT_RANGE;
+    let best = null, bd = MODES[currentMode].catRange || CAT_RANGE;
     for (const who of racers) {
       const d = racerPos(who).distanceTo(cat.group.position);
       if (d < bd) { bd = d; best = who; }
@@ -1870,6 +1895,7 @@ function startRun(modeKey = currentMode, daily = false, gm = 'race') {
   const stEl = $('standings');
   if (stEl) stEl.style.display = gameMode === 'race' ? '' : 'none';
   updateSkyShift(0);
+  applyVisibility(currentMode);
   state.running = true; state.score = 0; state.crystals = 0; state.playerMeshes = 0; state.shields = 3;
   state.timeLeft = MODES[currentMode].time; state.invulnerable = 0;
   state.dashT = 0; state.dashCd = 0; state.turboT = 0; state.slowT = 0; state.item = null;
@@ -1878,7 +1904,7 @@ function startRun(modeKey = currentMode, daily = false, gm = 'race') {
   state.activeEvent = null; state.activeEventT = 0; state.windX = 0; state.wasLeading = false;
   rushCrystals.forEach((c) => { c.userData.taken = true; c.visible = false; });
   finalStretchAnnounced.clear();
-  showToast(currentLayoutName.toUpperCase(), '#ffd98a');
+  showToast(`${currentLayoutName.toUpperCase()} · ${MODES[currentMode].label.toUpperCase()} — ${fogByMode[currentMode].label}`, '#ffd98a');
   camera.fov = 60; camera.updateProjectionMatrix();
   state.comboChain = 0; state.comboTimer = 0; state.comboMult = 1; state.maxComboMult = 1;
   state.magnetT = 0; state.freezeT = 0;
@@ -1912,6 +1938,7 @@ function refreshTitleBest() {
     `<br>Next course: ${ROTATION[save.runCount % ROTATION.length].name}`;
 }
 function showTitle() {
+  applyVisibility('calm'); // title screen stays crisp regardless of last mode
   const msg = $('msg');
   msg.innerHTML = titleHTML;
   msg.classList.remove('hidden');
@@ -2232,6 +2259,7 @@ window.addEventListener('resize', () => {
 // so the game never breaks. OutputPass applies tone mapping + colour space
 // at the end of the chain (three r160 pattern).
 let composer = null;
+let bloomPass = null;
 async function initVisuals() {
   try {
     const [{ EffectComposer }, { RenderPass }, { UnrealBloomPass }, { OutputPass }, { RoomEnvironment }] = await Promise.all([
@@ -2248,15 +2276,17 @@ async function initVisuals() {
     composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     composer.setSize(window.innerWidth, window.innerHeight);
     composer.addPass(new RenderPass(scene, camera));
-    const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.55, 0.6, 0.85);
-    composer.addPass(bloom);
+    bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.55, 0.6, 0.85);
+    composer.addPass(bloomPass);
     composer.addPass(new OutputPass());
+    applyVisibility(visMode); // match bloom to the mode/title already showing
   } catch (e) {
     composer = null; // plain rendering fallback
   }
 }
 
 snapCamera();
+applyVisibility('calm');
 refreshTitleBest();
 applySkin();
 Promise.all([buildAssets(), initVisuals()]).then(() => { updateHud(); animate(); });
