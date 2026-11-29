@@ -57,6 +57,8 @@
   #itemBtn.hasItem{background:rgba(84,242,255,.75);color:#06333d;text-shadow:none}
   body.touch #touch{display:flex}
   #credit{position:fixed;bottom:8px;right:12px;font-size:11px;color:rgba(255,255,255,.55)}
+  .floater{position:fixed;left:0;top:0;font-weight:800;pointer-events:none;opacity:0;text-shadow:0 2px 8px rgba(0,0,0,.7);will-change:transform,opacity;z-index:5}
+  #eventLine{font-size:12px;color:#cbb8ff}
   @media (max-width:560px){
     #hud{padding:8px 10px}
     #hud .box{font-size:13px;padding:6px 9px}
@@ -83,7 +85,7 @@
 <div id="app"></div>
 <div id="hitflash"></div>
 <div id="hud">
-  <div class="box">Score <b id="score">0</b><br>Crystals <b id="crystals">0 / 16</b><br>Combo <b id="combo">×1</b><div id="comboBar"><div id="comboFill"></div></div>Dash<div id="dashBar"><div id="dashFill"></div></div>Item <b id="item">—</b><br><span id="fx"></span></div>
+  <div class="box">Score <b id="score">0</b><br>Crystals <b id="crystals">0 / 16</b><br>Combo <b id="combo">×1</b><div id="comboBar"><div id="comboFill"></div></div>Dash<div id="dashBar"><div id="dashFill"></div></div>Item <b id="item">—</b><br><span id="eventLine"></span><br><span id="fx"></span></div>
   <div class="box" style="text-align:right">Time <b id="time">180</b>s<br>Shields <b id="shields">◆◆◆</b></div>
 </div>
 <div id="standings"><span><span class="dot" id="youDot" style="background:#d96f2e"></span>You <b id="stYou">0</b></span><span><span class="dot" style="background:#ff3fd8"></span>Vex <b id="stA">0</b></span><span><span class="dot" style="background:#9be15d"></span>Moss <b id="stB">0</b></span></div>
@@ -92,6 +94,7 @@
   <h1>AETHER DRIFT</h1>
   <p>Race two rival salvagers across the floating isles. Grab <b>lumen crystals</b> — gold ones count triple — before the storm timer runs out, then reach the far gate with 8+ for a time bonus. Chain pickups for combo multipliers, snag power-ups, and grab <b>item orbs</b> to shockwave rivals, snatch their crystals, drop sky mines, or turbo-boost. Don't let the sentry orbs knock your 3 shields off.</p>
   <p>WASD / arrows to steer · Space to dash · E to use item · touch joystick on mobile</p>
+  <p>Watch for mid-run events every ~30s: <b>Crystal Rush</b>, <b>Storm Gust</b> and <b>Sentry Surge</b>. Courses rotate: Sky-Isle Salvage → Canyon Run → Open Sky.</p>
   <p class="skinLabel">Ship colours</p>
   <div class="btnRow" id="skinRow">
     <button data-action="skin" data-skin="0" class="skinBtn" title="Classic" style="background:linear-gradient(135deg,#d96f2e 50%,#ffd98a 50%)"></button>
@@ -105,6 +108,10 @@
     <button data-action="mode" data-mode="calm">Calm<br><small>200s · gentle rivals</small></button>
     <button data-action="mode" data-mode="storm">Storm<br><small>180s · classic</small></button>
     <button data-action="mode" data-mode="tempest">Tempest<br><small>150s · brutal</small></button>
+  </div>
+  <div class="btnRow">
+    <button data-action="timetrial">Time Trial<br><small>solo · beat the clock</small></button>
+    <button data-action="survival">Survival<br><small>3 shields · last as long as you can</small></button>
   </div>
   <button data-action="daily" class="dailyBtn">Daily Run — today's course</button>
   <p id="titleBest" class="bestLine"></p>

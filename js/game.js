@@ -18,6 +18,24 @@ const MODES = {
   tempest: { label: 'Tempest', time: 150, sentrySpeed: 1.35, sentryCount: 5, rivalSpeed: 1.15 },
 };
 
+// Game modes: race (classic vs rivals), timetrial (solo vs the clock),
+// survival (shields are lives, score = time + crystals, no gate finish).
+const GAME_MODES = {
+  race: { label: 'Race' },
+  timetrial: { label: 'Time Trial' },
+  survival: { label: 'Survival' },
+};
+let gameMode = 'race';
+
+// Mid-run events cycle every ~30s (Crystal Rush -> Storm Gust -> Sentry Surge).
+const EVENT_CYCLE = ['rush', 'gust', 'surge'];
+const EVENT_DEFS = {
+  rush: { name: 'CRYSTAL RUSH', dur: 15, css: '#ffd24a' },
+  gust: { name: 'STORM GUST', dur: 6, css: '#7ae0ff' },
+  surge: { name: 'SENTRY SURGE', dur: 15, css: '#ff9ac0' },
+};
+const EVENT_INTERVAL = 30;
+
 const PALETTE = {
   skyTop: 0x6fb7ff, skyBottom: 0xffd9a8, fog: 0xd8c2f0,
   islandTop: 0x63d67f, islandRock: 0xc79b74, wood: 0xb07a45,
@@ -30,7 +48,7 @@ const PALETTE = {
 // and the game simply plays on without saving if storage is unavailable.
 const SAVE_KEY = 'aether-drift-save-v1';
 function defaultSave() {
-  return { version: 1, best: { calm: [], storm: [], tempest: [], daily: [] }, achievements: [], dailyBest: { date: '', score: 0 }, skin: 0 };
+  return { version: 1, best: { calm: [], storm: [], tempest: [], daily: [], timetrial: [], survival: [] }, achievements: [], dailyBest: { date: '', score: 0 }, skin: 0, bestTime: null, runCount: 0 };
 }
 function loadSave() {
   try {
@@ -45,6 +63,8 @@ function loadSave() {
         if (Array.isArray(d.achievements)) s.achievements = d.achievements.filter((a) => typeof a === 'string');
         if (d.dailyBest && typeof d.dailyBest.score === 'number') s.dailyBest = { date: String(d.dailyBest.date || ''), score: d.dailyBest.score };
         if (Number.isInteger(d.skin)) s.skin = Math.min(5, Math.max(0, d.skin));
+        if (typeof d.bestTime === 'number' && d.bestTime > 0) s.bestTime = d.bestTime;
+        if (Number.isInteger(d.runCount) && d.runCount >= 0) s.runCount = d.runCount;
         return s;
       }
     }
@@ -465,17 +485,28 @@ const islandGroup = new THREE.Group();
 scene.add(islandGroup);
 const islandTopMat = flat(PALETTE.islandTop);
 const islandRockMat = flat(PALETTE.islandRock);
-function buildIslands(islands) {
+// Island biomes: per-island colour variants, assigned deterministically
+// from the layout seed so a course always looks the same.
+const BIOMES = [
+  { top: 0x63d67f, rock: 0xc79b74 }, // meadow green
+  { top: 0xf2d492, rock: 0xd9a05b }, // sand
+  { top: 0xb18cff, rock: 0x7a5fb0 }, // violet crystal
+  { top: 0xf4f7ff, rock: 0xaebfe0 }, // pastel snow
+];
+const biomeMats = BIOMES.map((b) => ({ top: flat(b.top), rock: flat(b.rock) }));
+function buildIslands(islands, seed = 1) {
+  const brng = mulberry32(seed);
   while (islandGroup.children.length) {
     const g = islandGroup.children.pop();
     g.traverse((n) => { if (n.isMesh) n.geometry.dispose(); });
     islandGroup.remove(g);
   }
-  islands.forEach(({ x, z, r }) => {
+  islands.forEach(({ x, z, r }, idx) => {
+    const biome = biomeMats[idx === 0 ? 0 : Math.floor(brng() * BIOMES.length)];
     const g = new THREE.Group();
-    const top = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.82, 1.4, 9), islandTopMat);
+    const top = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.82, 1.4, 9), biome.top);
     top.position.y = -0.7;
-    const rock = new THREE.Mesh(new THREE.ConeGeometry(r * 0.8, r * 1.5, 8), islandRockMat);
+    const rock = new THREE.Mesh(new THREE.ConeGeometry(r * 0.8, r * 1.5, 8), biome.rock);
     rock.rotation.x = Math.PI; rock.position.y = -1.4 - r * 0.7;
     g.add(top, rock);
     shadowify(g, true, true);
@@ -496,6 +527,154 @@ buildIslands(ISLANDS); // title-screen backdrop before assets finish loading
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   scene.add(new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xffe0b3, size: 0.35, map: makeStarTexture(), transparent: true, opacity: 0.8, alphaTest: 0.01, depthWrite: false })));
+}
+
+// --- Living sky: drifting clouds, passing balloons, falling sparkles -------
+// Cheap pooled meshes only (no new assets). Clouds drift sideways and wrap;
+// balloons cross high above the course; the mote field below gently falls.
+const clouds = [];
+{
+  const cloudMat = new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.75, roughness: 1, flatShading: true });
+  for (let i = 0; i < 10; i++) {
+    const g = new THREE.Group();
+    const puffs = 2 + (i % 3);
+    for (let k = 0; k < puffs; k++) {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(2.2 + ((i + k) % 3), 7, 5), cloudMat);
+      m.position.set(k * 2.6 - puffs, (k % 2) * 0.5, 0);
+      m.scale.y = 0.45;
+      g.add(m);
+    }
+    g.position.set((Math.random() - 0.5) * 160, 16 + Math.random() * 14, -Math.random() * 220 + 20);
+    g.userData.speed = 0.7 + Math.random() * 0.9;
+    scene.add(g); clouds.push(g);
+  }
+}
+const balloons = [];
+{
+  const cols = [0xff8fab, 0x7ae0ff, 0xffd24a];
+  for (let i = 0; i < 3; i++) {
+    const g = new THREE.Group();
+    const env = new THREE.Mesh(new THREE.SphereGeometry(1.6, 10, 8), flat(cols[i], { emissive: cols[i], emissiveIntensity: 0.3 }));
+    env.scale.y = 1.15;
+    const basket = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.5, 0.6), flat(0x8a5a33));
+    basket.position.y = -2.1;
+    g.add(env, basket);
+    g.position.set(-90 - i * 60, 22 + i * 4, -40 - i * 55);
+    g.userData.speed = 2.2 + i * 0.5;
+    scene.add(g); balloons.push(g);
+  }
+}
+function updateLivingSky(dt, t) {
+  for (const c of clouds) {
+    c.position.x += c.userData.speed * dt;
+    if (c.position.x > 100) c.position.x = -100;
+  }
+  for (const b of balloons) {
+    b.position.x += b.userData.speed * dt;
+    b.position.y += Math.sin(t * 0.7 + b.userData.speed * 10) * dt * 0.4;
+    if (b.position.x > 110) b.position.x = -110;
+  }
+}
+// Day -> dusk sky shift across a run (progress 0..1). Lerps the sky dome
+// uniforms, fog and sun so long runs visibly warm up toward evening.
+const SKY_DAY = { base: new THREE.Color(0x8ec9f0), horizon: new THREE.Color(PALETTE.fog), sun: new THREE.Color(0xffdca8) };
+const SKY_DUSK = { base: new THREE.Color(0x7a6fd0), horizon: new THREE.Color(0xffb38a), sun: new THREE.Color(0xff9a5c) };
+function updateSkyShift(progress) {
+  const k = THREE.MathUtils.clamp(progress, 0, 1);
+  skyMat.uniforms.colBase.value.copy(SKY_DAY.base).lerp(SKY_DUSK.base, k);
+  skyMat.uniforms.colHorizon.value.copy(SKY_DAY.horizon).lerp(SKY_DUSK.horizon, k);
+  scene.fog.color.copy(SKY_DAY.horizon).lerp(SKY_DUSK.horizon, k);
+  sun.color.copy(SKY_DAY.sun).lerp(SKY_DUSK.sun, k);
+}
+
+// --- Floating "+N" pickup text (DOM pool, projected from 3D) ----------------
+const floaterPool = [];
+function spawnFloater(worldPos, text, css, big = false) {
+  let f = floaterPool.find((x) => x.t <= 0);
+  if (!f) {
+    if (floaterPool.length >= 10) return;
+    const el = document.createElement('div');
+    el.className = 'floater';
+    document.body.appendChild(el);
+    f = { el, pos: new THREE.Vector3(), t: 0 };
+    floaterPool.push(f);
+  }
+  f.pos.copy(worldPos); f.t = 1;
+  f.el.textContent = text;
+  f.el.style.color = css;
+  f.el.style.fontSize = big ? '26px' : '17px';
+  f.el.style.opacity = '1';
+}
+const _fv = new THREE.Vector3();
+function updateFloaters(dt) {
+  for (const f of floaterPool) {
+    if (f.t <= 0) continue;
+    f.t -= dt * 0.9;
+    if (f.t <= 0) { f.el.style.opacity = '0'; continue; }
+    f.pos.y += dt * 1.6;
+    _fv.copy(f.pos).project(camera);
+    const x = (_fv.x * 0.5 + 0.5) * window.innerWidth;
+    const y = (-_fv.y * 0.5 + 0.5) * window.innerHeight;
+    f.el.style.transform = `translate(${x.toFixed(0)}px, ${y.toFixed(0)}px) translate(-50%,-50%)`;
+    f.el.style.opacity = String(Math.min(1, f.t * 1.6));
+  }
+}
+
+// --- Mid-run events -----------------------------------------------------------
+// Crystal Rush spawns temporary golden crystals from a small pool; Storm Gust
+// pushes every skiff sideways; Sentry Surge speeds the patrols up.
+const rushCrystals = [];
+let crystalProtoRef = null;
+function buildRushPool() {
+  if (!crystalProtoRef || rushCrystals.length) return;
+  for (let i = 0; i < 4; i++) {
+    const c = crystalProtoRef.clone();
+    c.traverse((n) => { if (n.isMesh) n.material = goldCrystalMat; });
+    c.scale.setScalar(1.18);
+    c.userData = { taken: true, gold: true, value: GOLDEN_VALUE, baseY: 2.6, rush: true };
+    c.visible = false;
+    scene.add(c); rushCrystals.push(c);
+  }
+}
+function startEvent(type) {
+  state.activeEvent = type;
+  state.activeEventT = EVENT_DEFS[type].dur;
+  showToast(EVENT_DEFS[type].name + '!', EVENT_DEFS[type].css);
+  if (type === 'rush') {
+    buildRushPool();
+    rushCrystals.forEach((c, i) => {
+      c.userData.taken = false;
+      c.position.set(skiff.position.x + (i - 1.5) * 7, 2.6, skiff.position.z - 14 - i * 8);
+      c.userData.baseY = 2.6;
+      c.visible = true;
+    });
+    sfx.gold();
+  } else if (type === 'gust') {
+    state.windX = (Math.random() < 0.5 ? -1 : 1) * 5.5;
+    sfx.shock();
+  } else if (type === 'surge') {
+    sfx.hit();
+  }
+  updateHud();
+}
+function endEvent() {
+  if (state.activeEvent === 'rush') rushCrystals.forEach((c) => { c.userData.taken = true; c.visible = false; });
+  if (state.activeEvent === 'gust') state.windX = 0;
+  state.activeEvent = null; state.activeEventT = 0;
+  updateHud();
+}
+function updateEvents(dt) {
+  if (state.activeEvent) {
+    state.activeEventT -= dt;
+    if (state.activeEventT <= 0) endEvent();
+    return;
+  }
+  state.nextEventT -= dt;
+  if (state.nextEventT <= 0) {
+    startEvent(EVENT_CYCLE[state.eventIdx % EVENT_CYCLE.length]);
+    state.eventIdx++;
+    state.nextEventT = EVENT_INTERVAL;
+  }
 }
 
 // --- Feedback: pooled particle bursts + trauma shake + edge flash -----------
@@ -695,6 +874,8 @@ const state = {
   comboChain: 0, comboTimer: 0, comboMult: 1, maxComboMult: 1,
   magnetT: 0, freezeT: 0,
   finishPending: false, finishWon: false, finishRealT: 0,
+  elapsed: 0, eventIdx: 0, nextEventT: EVENT_INTERVAL, activeEvent: null, activeEventT: 0,
+  windX: 0, wasLeading: false,
 };
 const finalStretchAnnounced = new Set();
 let currentMode = 'storm';
@@ -795,6 +976,43 @@ function generateDailyLayout(dateStr) {
   return { islands, crystals, sentries, powerups, items, gate: { x: Math.round(last.x * 0.5), z: last.z - 12 } };
 }
 
+// Two extra fixed layouts that rotate per run alongside the standard course.
+// Canyon Run: islands closer and tighter (more sentry pressure).
+// Open Sky: islands farther apart with more golden crystals.
+function generateFixedLayout(seedStr, { gapMin, gapMax, spread, golden }) {
+  const rng = mulberry32(hashString(seedStr));
+  const islands = [{ x: 0, z: 0, r: 9 }];
+  let z = 0;
+  for (let i = 1; i < 8; i++) {
+    z -= gapMin + rng() * (gapMax - gapMin);
+    islands.push({ x: Math.round((rng() * 2 - 1) * spread), z: Math.round(z), r: 6.5 + rng() * 3.5 });
+  }
+  const crystals = [];
+  const perIsland = [0, 2, 2, 1, 2, 2, 1, 2];
+  islands.forEach((isl, i) => {
+    for (let k = 0; k < perIsland[i]; k++) {
+      const a = rng() * Math.PI * 2, d = isl.r * (0.25 + rng() * 0.5);
+      crystals.push({ x: Math.round(isl.x + Math.cos(a) * d), z: Math.round(isl.z + Math.sin(a) * d), y: 2.2 + rng() * 1.2, gold: false });
+    }
+  });
+  [...crystals].sort((a, b) => a.z - b.z).slice(0, golden).forEach((c) => { c.gold = true; });
+  const sentries = [2, 4, 5, 7, 6].map((i) => ({ cx: islands[i].x, cz: islands[i].z - 6, r: 8 + rng() * 4, speed: 0.45 + rng() * 0.2 }));
+  const types = ['magnet', 'shield', 'freeze', 'magnet'];
+  const powerups = [1, 3, 5, 6].map((i, k) => ({ x: islands[i].x, z: islands[i].z, type: types[k] }));
+  const itemTypes = ['turbo', 'shock', 'mine', 'snatch', 'shock', 'turbo'];
+  const items = [1, 2, 3, 4, 5, 6].map((i, k) => ({ x: islands[i].x, z: islands[i].z - 8, type: itemTypes[k] }));
+  const last = islands[islands.length - 1];
+  return { islands, crystals, sentries, powerups, items, gate: { x: Math.round(last.x * 0.5), z: last.z - 12 } };
+}
+const CANYON_LAYOUT = { ...generateFixedLayout('aether-drift-canyon', { gapMin: 15, gapMax: 20, spread: 10, golden: 2 }), name: 'Canyon Run', seed: 101 };
+const OPEN_LAYOUT = { ...generateFixedLayout('aether-drift-opensky', { gapMin: 28, gapMax: 36, spread: 22, golden: 4 }), name: 'Open Sky', seed: 202 };
+const ROTATION = [
+  { ...DEFAULT_LAYOUT, name: 'Sky-Isle Salvage', seed: 7 },
+  CANYON_LAYOUT,
+  OPEN_LAYOUT,
+];
+let currentLayoutName = 'Sky-Isle Salvage';
+
 function updateSentryVisibility() {
   const n = MODES[currentMode].sentryCount;
   sentries.forEach((s, i) => { s.visible = i < n; });
@@ -803,7 +1021,8 @@ function updateSentryVisibility() {
 // Push a layout into the pooled scene objects. Called on every run start, so
 // it also serves as the per-run reset for crystals/sentries/power-ups.
 function applyLayout(layout) {
-  buildIslands(layout.islands);
+  currentLayoutName = layout.name || 'Sky-Isle Salvage';
+  buildIslands(layout.islands, layout.seed ?? hashString(currentLayoutName));
   GATE_POS.set(layout.gate.x, 4, layout.gate.z);
   if (gateMesh) gateMesh.position.copy(GATE_POS);
   crystalMeshes.forEach((c, i) => {
@@ -953,6 +1172,7 @@ function updateRivals(dt) {
     }
     r.vel.lerp(_rv, 1 - Math.exp(-2.2 * dt));
     r.group.position.addScaledVector(r.vel, dt);
+    if (state.windX !== 0) r.group.position.x += state.windX * dt; // Storm Gust
     const cruiseY = (r.target ? r.target.position.y : 3) + Math.sin(clock.elapsedTime * 1.6 + r.wanderPhase) * 0.25;
     r.group.position.y += (cruiseY - r.group.position.y) * (1 - Math.exp(-2 * dt));
     r.group.position.x = THREE.MathUtils.clamp(r.group.position.x, -42, 42);
@@ -1001,6 +1221,7 @@ function collectCrystal(c, who) {
     state.maxComboMult = Math.max(state.maxComboMult, mult);
     state.score += 100 * value * mult;
     spawnBurst(c.position, c.userData.gold ? 0xffd24a : PALETTE.crystal, c.userData.gold ? 18 : 10, 3.2, 0.5);
+    spawnFloater(c.position, `+${value}`, c.userData.gold ? '#ffd24a' : '#aef7ff', c.userData.gold);
     pulseHud('crystals'); pulseHud('score');
     if (c.userData.gold) { showToast('GOLDEN CRYSTAL +3!', '#ffd24a'); sfx.gold(); }
     else { if (mult > 1) showToast(`COMBO ×${mult}`, '#54f2ff'); sfx.pickup(mult); }
@@ -1032,7 +1253,10 @@ function applySlow(who, secs) {
     showToast('SLOWED!', '#ff9ac0'); addTrauma(0.25);
   } else who.slowT = Math.max(who.slowT, secs);
 }
-function opponentsOf(who) { return who === 'player' ? rivals.slice() : ['player', ...rivals.filter((r) => r !== who)]; }
+function opponentsOf(who) {
+  if (gameMode !== 'race') return who === 'player' ? [] : ['player'];
+  return who === 'player' ? rivals.slice() : ['player', ...rivals.filter((r) => r !== who)];
+}
 function leaderOf(list) { return list.reduce((best, w) => (racerCrystals(w) > racerCrystals(best) ? w : best), list[0]); }
 function grantItem(who, type) {
   if (who === 'player') {
@@ -1097,7 +1321,7 @@ function updateMines(dt) {
     if (m.life <= 0) { m.active = false; m.mesh.visible = false; continue; }
     m.core.scale.setScalar(1 + Math.sin(clock.elapsedTime * 6) * 0.18);
     if (m.armT > 0) continue;
-    for (const who of ['player', ...rivals]) {
+    for (const who of (gameMode === 'race' ? ['player', ...rivals] : ['player'])) {
       if (racerPos(who).distanceTo(m.mesh.position) < 2.3) {
         m.active = false; m.mesh.visible = false;
         spawnBurst(m.mesh.position, ITEM_DEFS.mine.color, 22, 5, 0.6);
@@ -1130,6 +1354,7 @@ async function buildAssets() {
   playerModel = skiffModel;
   createRivals(skiffModel);
   // One shared crystal material so golden tinting is a per-mesh swap.
+  crystalProtoRef = crystalProto;
   crystalProto.traverse((n) => { if (n.isMesh) n.material = crystalMat; });
   for (let i = 0; i < CRYSTAL_TOTAL; i++) {
     const c = crystalProto.clone();
@@ -1208,12 +1433,12 @@ if ('ontouchstart' in window) {
 
 // --- HUD / flow -------------------------------------------------------------
 const $ = (id) => document.getElementById(id);
-const hudCache = { score: -1, crystals: -1, time: -1, shields: -1, combo: -1, comboPct: -1, stYou: -1, stA: -1, stB: -1, fx: '', item: '', dashPct: -1 };
+const hudCache = { score: -1, crystals: -1, time: -1, shields: -1, combo: -1, comboPct: -1, stYou: -1, stA: -1, stB: -1, fx: '', item: '', dashPct: -1, event: '' };
 function updateHud() {
   // Only touch the DOM when a displayed value actually changed.
   if (hudCache.score !== state.score) { hudCache.score = state.score; $('score').textContent = state.score; }
   if (hudCache.crystals !== state.crystals) { hudCache.crystals = state.crystals; $('crystals').textContent = `${state.crystals} / ${CRYSTAL_VALUE_TOTAL}`; }
-  const tLeft = Math.max(0, Math.ceil(state.timeLeft));
+  const tLeft = gameMode === 'race' ? Math.max(0, Math.ceil(state.timeLeft)) : Math.floor(state.elapsed);
   if (hudCache.time !== tLeft) { hudCache.time = tLeft; $('time').textContent = tLeft; }
   if (hudCache.shields !== state.shields) {
     hudCache.shields = state.shields;
@@ -1226,6 +1451,13 @@ function updateHud() {
   const ra = rivals[0] ? rivals[0].crystals : 0, rb = rivals[1] ? rivals[1].crystals : 0;
   if (hudCache.stA !== ra) { hudCache.stA = ra; $('stA').textContent = ra; }
   if (hudCache.stB !== rb) { hudCache.stB = rb; $('stB').textContent = rb; }
+  const evEl = $('eventLine');
+  if (evEl) {
+    const evText = state.activeEvent
+      ? `${EVENT_DEFS[state.activeEvent].name} ${Math.ceil(state.activeEventT)}s`
+      : (state.running ? `Next event ${Math.ceil(state.nextEventT)}s` : '');
+    if (hudCache.event !== evText) { hudCache.event = evText; evEl.textContent = evText; evEl.style.color = state.activeEvent ? EVENT_DEFS[state.activeEvent].css : '#cbb8ff'; }
+  }
   const fxParts = [];
   if (state.magnetT > 0) fxParts.push(`MAGNET ${Math.ceil(state.magnetT)}s`);
   if (state.freezeT > 0) fxParts.push(`FREEZE ${Math.ceil(state.freezeT)}s`);
@@ -1265,7 +1497,9 @@ function showToast(text, color = '#fff') {
 function endRun(won) {
   state.running = false;
   state.finishPending = false; // leave slow-mo with the run
-  if (won) state.score += Math.ceil(state.timeLeft) * 10;
+  endEvent();
+  if (gameMode === 'survival') state.score += Math.floor(state.elapsed) * 10;
+  else if (won) state.score += Math.ceil(state.timeLeft) * 10;
   const racers = [
     { name: 'You', crystals: state.crystals, css: '#ffb454' },
     ...rivals.map((r) => ({ name: r.name, crystals: r.crystals, css: r.css })),
@@ -1280,36 +1514,52 @@ function endRun(won) {
   if (beatRivals) earned.push('champion');
   const newly = earned.filter((id) => !save.achievements.includes(id));
   newly.forEach((id) => save.achievements.push(id));
-  const boardKey = isDaily ? 'daily' : currentMode;
+  const boardKey = isDaily ? 'daily' : (gameMode === 'race' ? currentMode : gameMode);
   const isBest = recordScore(boardKey, { score: state.score, crystals: state.crystals, date: todayKey() });
   if (isDaily && state.score > save.dailyBest.score) save.dailyBest = { date: todayKey(), score: state.score };
+  if (gameMode === 'timetrial' && won && (save.bestTime === null || state.elapsed < save.bestTime)) save.bestTime = state.elapsed;
   persistSave();
   const rows = racers.map((r, i) => `<tr${r.name === 'You' ? ' class="you"' : ''}><td>${i + 1}.</td><td><span class="dot" style="background:${r.css}"></span>${r.name}</td><td>${r.crystals}</td></tr>`).join('');
   const topRows = save.best[boardKey].map((e, i) => `<tr><td>${i + 1}.</td><td>${e.score}</td><td>${e.crystals}◆</td><td>${e.date || ''}</td></tr>`).join('');
   const achHtml = newly.length
     ? `<p class="achTitle">🏅 New achievement${newly.length > 1 ? 's' : ''}!</p>` + newly.map((id) => `<p class="ach"><b>${ACHIEVEMENTS[id].name}</b> — ${ACHIEVEMENTS[id].desc}</p>`).join('')
     : '';
-  const verdict = beatRivals ? '🏆 You beat both rivals!' : (playerRank === 1 ? 'Dead heat at the top!' : `${racers[0].name} takes this run.`);
+  const verdict = gameMode === 'timetrial'
+    ? (won ? `⏱ Finished in ${state.elapsed.toFixed(1)}s${save.bestTime ? ` · best ${save.bestTime.toFixed(1)}s` : ''}` : 'Time Trial incomplete — reach the gate with 8+ crystals.')
+    : gameMode === 'survival'
+      ? `🛡 Survived ${Math.floor(state.elapsed)}s with ${state.crystals} crystals.`
+      : (beatRivals ? '🏆 You beat both rivals!' : (playerRank === 1 ? 'Dead heat at the top!' : `${racers[0].name} takes this run.`));
   const msg = $('msg');
   msg.innerHTML = `<h1>${won ? 'RUN COMPLETE' : 'RUN OVER'}</h1>
     <p class="verdict">${verdict}</p>
-    <p>Score <b>${state.score}</b>${isBest ? ' <span class="newbest">NEW BEST!</span>' : ''} · Crystals ${state.crystals}/${CRYSTAL_VALUE_TOTAL}</p>
-    <table class="resTable"><tr><th colspan="3">Standings</th></tr>${rows}</table>
+    <p>Score <b>${state.score}</b>${isBest ? ' <span class="newbest">NEW BEST!</span>' : ''} · Crystals ${state.crystals}/${CRYSTAL_VALUE_TOTAL} · ${currentLayoutName}</p>
+    ${gameMode === 'race' ? `<table class="resTable"><tr><th colspan="3">Standings</th></tr>${rows}</table>` : ''}
     ${achHtml}
-    <table class="resTable"><tr><th colspan="4">${isDaily ? 'Daily' : MODES[currentMode].label} top 5</th></tr>${topRows}</table>
+    <table class="resTable"><tr><th colspan="4">${isDaily ? 'Daily' : (gameMode === 'race' ? MODES[currentMode].label : GAME_MODES[gameMode].label)} top 5</th></tr>${topRows}</table>
     <div class="btnRow"><button data-action="again">Play again</button><button data-action="title" class="ghost">Change mode</button></div>`;
   msg.classList.remove('hidden');
 }
-function startRun(modeKey = currentMode, daily = false) {
+function startRun(modeKey = currentMode, daily = false, gm = 'race') {
   ensureAudio();
   currentMode = MODES[modeKey] ? modeKey : 'storm';
+  gameMode = GAME_MODES[gm] ? gm : 'race';
   isDaily = daily;
-  applyLayout(daily ? generateDailyLayout(todayKey()) : DEFAULT_LAYOUT);
+  const layout = daily ? { ...generateDailyLayout(todayKey()), name: 'Daily Course', seed: hashString(todayKey()) } : ROTATION[save.runCount % ROTATION.length];
+  applyLayout(layout);
+  save.runCount++; persistSave();
+  rivals.forEach((r) => { r.group.visible = gameMode === 'race'; });
+  const stEl = $('standings');
+  if (stEl) stEl.style.display = gameMode === 'race' ? '' : 'none';
+  updateSkyShift(0);
   state.running = true; state.score = 0; state.crystals = 0; state.playerMeshes = 0; state.shields = 3;
   state.timeLeft = MODES[currentMode].time; state.invulnerable = 0;
   state.dashT = 0; state.dashCd = 0; state.turboT = 0; state.slowT = 0; state.item = null;
   state.finishPending = false; state.finishWon = false; state.finishRealT = 0;
+  state.elapsed = 0; state.eventIdx = 0; state.nextEventT = EVENT_INTERVAL;
+  state.activeEvent = null; state.activeEventT = 0; state.windX = 0; state.wasLeading = false;
+  rushCrystals.forEach((c) => { c.userData.taken = true; c.visible = false; });
   finalStretchAnnounced.clear();
+  showToast(currentLayoutName.toUpperCase(), '#ffd98a');
   camera.fov = 60; camera.updateProjectionMatrix();
   state.comboChain = 0; state.comboTimer = 0; state.comboMult = 1; state.maxComboMult = 1;
   state.magnetT = 0; state.freezeT = 0;
@@ -1333,7 +1583,10 @@ function refreshTitleBest() {
   const el = $('titleBest'); if (!el) return;
   const bestOf = (k) => (save.best[k][0] ? save.best[k][0].score : 0);
   el.innerHTML = `Best — Calm ${bestOf('calm')} · Storm ${bestOf('storm')} · Tempest ${bestOf('tempest')}` +
-    (save.dailyBest.score ? `<br>Daily best (${save.dailyBest.date}): ${save.dailyBest.score}` : '');
+    (save.bestTime ? `<br>Time Trial best: ${save.bestTime.toFixed(1)}s` : '') +
+    (save.best.survival[0] ? ` · Survival best: ${save.best.survival[0].score}` : '') +
+    (save.dailyBest.score ? `<br>Daily best (${save.dailyBest.date}): ${save.dailyBest.score}` : '') +
+    `<br>Next course: ${ROTATION[save.runCount % ROTATION.length].name}`;
 }
 function showTitle() {
   const msg = $('msg');
@@ -1346,9 +1599,11 @@ $('msg').addEventListener('click', (e) => {
   const btn = e.target.closest('button'); if (!btn) return;
   btn.blur(); // keep Space (dash) from re-triggering the focused button
   const a = btn.dataset.action;
-  if (a === 'mode') startRun(btn.dataset.mode, false);
-  else if (a === 'daily') startRun('storm', true);
-  else if (a === 'again') startRun(currentMode, isDaily);
+  if (a === 'mode') startRun(btn.dataset.mode, false, 'race');
+  else if (a === 'daily') startRun('storm', true, 'race');
+  else if (a === 'timetrial') startRun('storm', false, 'timetrial');
+  else if (a === 'survival') startRun('storm', false, 'survival');
+  else if (a === 'again') startRun(currentMode, isDaily, gameMode);
   else if (a === 'title') showTitle();
   else if (a === 'skin') { save.skin = Number(btn.dataset.skin) || 0; persistSave(); applySkin(); }
 });
@@ -1387,7 +1642,7 @@ function animate() {
   sentries.forEach((s) => {
     if (!s.visible) return;
     const { cx, cz, r, speed, phase } = s.userData;
-    const a = sentryTime * speed * MODES[currentMode].sentrySpeed + phase;
+    const a = sentryTime * speed * MODES[currentMode].sentrySpeed * (state.activeEvent === 'surge' ? 1.8 : 1) + phase;
     s.position.set(cx + Math.cos(a) * r, 2.6 + Math.sin(sentryTime * 1.3 + phase) * 0.4, cz + Math.sin(a) * r);
     s.rotation.y = -a;
   });
@@ -1413,11 +1668,17 @@ function animate() {
   });
   if (toastT > 0) { toastT -= dt; if (toastT <= 0) $('toast').style.opacity = '0'; }
   if (gateMesh) gateMesh.rotation.z += dt * 0.25;
+  updateLivingSky(dt, t);
+  updateFloaters(dt);
+  rushCrystals.forEach((c, i) => { if (!c.userData.taken) { c.rotation.y += dt * 2.2; c.position.y = c.userData.baseY + Math.sin(t * 2.6 + i) * 0.3; } });
   updateBursts(dt);
   if (flash > 0 && flashEl) { flash = Math.max(0, flash - dt * 1.8); flashEl.style.opacity = flash.toFixed(3); }
 
   if (state.running) {
-    state.timeLeft -= dt;
+    state.elapsed += dt;
+    if (gameMode === 'race') state.timeLeft -= dt;
+    updateEvents(dt);
+    updateSkyShift(gameMode === 'race' ? state.elapsed / MODES[currentMode].time : Math.min(1, state.elapsed / 240));
     state.dashT = Math.max(0, state.dashT - dt);
     state.dashCd = Math.max(0, state.dashCd - dt);
     state.turboT = Math.max(0, state.turboT - dt);
@@ -1452,6 +1713,7 @@ function animate() {
     tmpV.set(Math.sin(skiff.rotation.y), 0, Math.cos(skiff.rotation.y)).multiplyScalar(fwd * speed);
     velocity.lerp(tmpV, 1 - Math.exp(-4 * dt));
     skiff.position.addScaledVector(velocity, dt);
+    if (state.windX !== 0) skiff.position.x += state.windX * dt; // Storm Gust
     if (boosting || state.turboT > 0) {
       tmpV.set(Math.sin(skiff.rotation.y), 0, Math.cos(skiff.rotation.y));
       spawnTrail(tmpV);
@@ -1476,6 +1738,20 @@ function animate() {
     crystalMeshes.forEach((c) => {
       if (!c.userData.taken && c.position.distanceTo(skiff.position) < 2.2) collectCrystal(c, 'player');
     });
+    rushCrystals.forEach((c) => {
+      if (!c.userData.taken && c.position.distanceTo(skiff.position) < 2.2) collectCrystal(c, 'player');
+    });
+    // Survival: crystals respawn once the course is cleared, so the run can go on.
+    if (gameMode === 'survival' && crystalMeshes.every((c) => c.userData.taken)) {
+      crystalMeshes.forEach((c) => { c.userData.taken = false; c.visible = true; });
+      showToast('CRYSTALS RESTOCKED!', '#54f2ff');
+    }
+    // Lead-change banner (race only)
+    if (gameMode === 'race') {
+      const leading = state.crystals > 0 && rivals.every((r) => state.crystals > r.crystals);
+      if (leading && !state.wasLeading) showToast('YOU TAKE THE LEAD!', '#ffd98a');
+      state.wasLeading = leading;
+    }
     // Sentry hit (hidden pool sentries must never collide)
     if (state.invulnerable === 0) {
       for (const s of sentries) {
@@ -1519,11 +1795,14 @@ function animate() {
       }
     }
     if (state.running) updateMines(dt);
-    // Rival racers
-    if (state.running) updateRivals(dt);
+    // Rival racers (race mode only; Time Trial / Survival are solo)
+    if (state.running && gameMode === 'race') updateRivals(dt);
     // Finish gate: brief slow-mo, then the results screen
-    if (state.running && !state.finishPending && skiff.position.distanceTo(GATE_POS) < 4.2) {
+    if (state.running && gameMode !== 'survival' && !state.finishPending && skiff.position.distanceTo(GATE_POS) < 4.2) {
       spawnBurst(GATE_POS, PALETTE.gate, 42, 6.5, 0.9); // large tier: gold burst + flash
+      spawnBurst(GATE_POS, 0xff5d8f, 26, 5.5, 1.1); // confetti colours
+      spawnBurst(GATE_POS, 0x54f2ff, 26, 5.5, 1.1);
+      spawnBurst(GATE_POS, 0x9be15d, 26, 5.5, 1.1);
       addTrauma(0.22); edgeFlash(FLASH_GOLD, 0.8);
       sfx.finish();
       state.finishPending = true;
@@ -1533,7 +1812,7 @@ function animate() {
     if (state.running && state.finishPending) {
       state.finishRealT -= rawDt;
       if (state.finishRealT <= 0) endRun(state.finishWon);
-    } else if (state.running && state.timeLeft <= 0) {
+    } else if (state.running && gameMode === 'race' && state.timeLeft <= 0) {
       endRun(false);
     }
     if (state.running) updateHud();
