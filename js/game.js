@@ -25,6 +25,14 @@ const KNOCKBACK_DIST = 5, KNOCKBACK_TIME = 0.35, KNOCK_DAMP = 6;
 const KNOCK_V0 = KNOCKBACK_DIST * KNOCK_DAMP / (1 - Math.exp(-KNOCK_DAMP * KNOCKBACK_TIME));
 const IFRAMES_AFTER = 1.5; // post-paralyze invulnerability so sentries can't chain-stun
 
+// Cat launchers (kucing pelontar): island cats lob glowing yarn balls at
+// nearby racers; a hit applies the exact same zap bundle as a sentry hit.
+const CAT_COUNT = 4;            // cats per course (islands 1..7, never spawn)
+const CAT_RANGE = 35;           // only fire at racers within this distance
+const CAT_TELEGRAPH = 0.4;      // aim flash before launch (dodgeable warning)
+const CAT_FIRE_MIN = 4, CAT_FIRE_MAX = 7; // seconds between shots (scaled by difficulty)
+const YARN_GRAVITY = 18, YARN_SPEED = 26, YARN_HIT_R = 1.9, YARN_POOL = 8;
+
 // Game modes: race (classic vs rivals), timetrial (solo vs the clock),
 // survival (shields are lives, score = time + crystals, no gate finish).
 const GAME_MODES = {
@@ -864,6 +872,8 @@ const sfx = {
   mine() { beep(110, 0.3, { type: 'square', vol: 0.18, slideTo: 40 }); noiseBurst(0.3, 0.2, 300); },
   turbo() { beep(330, 0.35, { type: 'sawtooth', vol: 0.12, slideTo: 880 }); },
   finish() { [523, 659, 784, 1047].forEach((f, i) => beep(f, 0.22, { type: 'triangle', vol: 0.16, delay: i * 0.09 })); },
+  charge() { beep(480, 0.35, { type: 'square', vol: 0.08, slideTo: 980 }); },
+  launch() { beep(300, 0.18, { type: 'triangle', vol: 0.14, slideTo: 720 }); noiseBurst(0.12, 0.08, 1200); },
 };
 
 // --- Ship skins (hull + sail colour presets) --------------------------------
@@ -1142,7 +1152,171 @@ function applyLayout(layout) {
     o.traverse((n) => { if (n.isMesh) n.material = mat; });
   });
   mines.forEach((m) => { m.active = false; m.mesh.visible = false; });
+  placeCats(layout);
   updateSentryVisibility();
+}
+
+// --- Cat launchers (kucing pelontar) ----------------------------------------
+// Procedural cats sit on mid-course islands next to a tiny catapult and lob
+// glowing yarn balls at the nearest racer in range. Ballistic arc with a
+// telegraphed wind-up and deliberate inaccuracy, so a dash dodges it. A hit
+// calls applyZapHit — identical punishment to a sentry hit. Everything is
+// pooled (cats, yarn balls); no per-frame allocations in the update.
+const CAT_COLORS = [0xffb454, 0x8a8fa3, 0x5b4a68, 0xf2e3c9, 0x3fbf7f];
+const catLaunchers = [];
+const yarnBalls = [];
+let catToastShown = false;
+const _catV = new THREE.Vector3(), _catV2 = new THREE.Vector3();
+function buildCatLauncher(colorHex) {
+  const g = new THREE.Group();
+  const fur = flat(colorHex);
+  const dark = flat(0x2b2438);
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.55, 8, 6), fur);
+  body.scale.set(1, 0.85, 1.25); body.position.y = 0.5;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.38, 8, 6), fur);
+  head.position.set(0, 1.05, 0.45);
+  const earL = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.3, 4), fur);
+  earL.position.set(-0.2, 1.38, 0.45);
+  const earR = earL.clone(); earR.position.x = 0.2;
+  const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.055, 6, 5), dark);
+  eyeL.position.set(-0.13, 1.1, 0.8);
+  const eyeR = eyeL.clone(); eyeR.position.x = 0.13;
+  const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.05, 0.9, 5), fur);
+  tail.position.set(0.35, 0.75, -0.55); tail.rotation.x = -0.7;
+  // Catapult: base + swinging arm with a cup.
+  const base = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.25, 1.1), flat(0x8a5a33));
+  base.position.set(0.95, 0.15, 0.3);
+  const arm = new THREE.Group();
+  arm.position.set(0.95, 0.3, 0.3);
+  const armBar = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.1, 0.12), flat(0x6e4a2a));
+  armBar.position.y = 0.5;
+  const cup = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 5), flat(0xff5d8f, { emissive: 0xff5d8f, emissiveIntensity: 0.7 }));
+  cup.position.y = 1.05;
+  arm.add(armBar, cup);
+  arm.rotation.x = 0.9; // loaded position
+  g.add(body, head, earL, earR, eyeL, eyeR, tail, base, arm);
+  shadowify(g, true, false);
+  return { group: g, head, tail, arm, cup, cooldown: 2 + Math.random() * 3, chargeT: 0, targetWho: null, phase: Math.random() * Math.PI * 2 };
+}
+function buildCats() {
+  if (catLaunchers.length) return;
+  for (let i = 0; i < CAT_COUNT; i++) {
+    const c = buildCatLauncher(CAT_COLORS[i % CAT_COLORS.length]);
+    scene.add(c.group);
+    catLaunchers.push(c);
+  }
+  const yarnMat = flat(0xff5d8f, { emissive: 0xff2e7e, emissiveIntensity: 1.9 });
+  for (let i = 0; i < YARN_POOL; i++) {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(0.34, 10, 8), yarnMat);
+    m.visible = false;
+    scene.add(m);
+    yarnBalls.push({ mesh: m, vel: new THREE.Vector3(), active: false, trailT: 0 });
+  }
+}
+function placeCats(layout) {
+  buildCats();
+  const rng = mulberry32((layout.seed ?? 7) + 999);
+  const idxs = layout.islands.map((_, i) => i).filter((i) => i > 0);
+  for (let i = idxs.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [idxs[i], idxs[j]] = [idxs[j], idxs[i]]; }
+  catLaunchers.forEach((c, k) => {
+    const isl = layout.islands[idxs[k % idxs.length]];
+    const a = rng() * Math.PI * 2;
+    c.group.position.set(isl.x + Math.cos(a) * isl.r * 0.45, 0, isl.z + Math.sin(a) * isl.r * 0.45);
+    c.group.rotation.y = rng() * Math.PI * 2;
+    c.cooldown = 2.5 + rng() * 3.5;
+    c.chargeT = 0; c.targetWho = null;
+    c.arm.rotation.x = 0.9;
+  });
+  yarnBalls.forEach((b) => { b.active = false; b.mesh.visible = false; });
+  catToastShown = false;
+}
+function catFireInterval() {
+  const scale = currentMode === 'calm' ? 1.3 : currentMode === 'tempest' ? 0.75 : 1;
+  return (CAT_FIRE_MIN + Math.random() * (CAT_FIRE_MAX - CAT_FIRE_MIN)) * scale;
+}
+function launchYarn(cat, who) {
+  const ball = yarnBalls.find((b) => !b.active);
+  if (!ball) return;
+  const from = _catV.set(cat.group.position.x, 1.5, cat.group.position.z);
+  const tp = racerPos(who);
+  const vel = who === 'player' ? velocity : who.vel;
+  const dist = from.distanceTo(tp);
+  const T = Math.max(0.55, dist / YARN_SPEED);
+  // Lead the target a little, then add deliberate inaccuracy: dodgeable.
+  _catV2.copy(tp).addScaledVector(vel, T * 0.6);
+  _catV2.x += (Math.random() - 0.5) * 5;
+  _catV2.z += (Math.random() - 0.5) * 5;
+  ball.mesh.position.copy(from);
+  ball.vel.set((_catV2.x - from.x) / T, (_catV2.y - from.y) / T + 0.5 * YARN_GRAVITY * T, (_catV2.z - from.z) / T);
+  ball.active = true; ball.trailT = 0;
+  ball.mesh.visible = true;
+  cat.arm.rotation.x = -0.9; // arm snaps forward on launch
+  sfx.launch();
+  if (!catToastShown) { catToastShown = true; showToast('CAT LAUNCHER!', '#ff9ac0'); }
+}
+function updateCatLaunchers(dt, t) {
+  if (!catLaunchers.length) return;
+  const racers = gameMode === 'race' ? ['player', ...rivals] : ['player'];
+  for (const cat of catLaunchers) {
+    // Idle life: tail sway, occasional head twitch.
+    cat.tail.rotation.z = Math.sin(t * 2.2 + cat.phase) * 0.35;
+    cat.head.rotation.y = Math.sin(t * 0.7 + cat.phase * 3) * 0.3;
+    if (cat.arm.rotation.x < 0.9) cat.arm.rotation.x = Math.min(0.9, cat.arm.rotation.x + dt * 1.8); // reload
+    if (!state.running) continue;
+    if (cat.chargeT > 0) {
+      cat.chargeT -= dt;
+      if (cat.targetWho) {
+        const tp = racerPos(cat.targetWho);
+        cat.group.rotation.y = Math.atan2(tp.x - cat.group.position.x, tp.z - cat.group.position.z);
+      }
+      cat.cup.material.emissiveIntensity = 0.7 + Math.sin(t * 24) * 0.6; // telegraph flash
+      if (cat.chargeT <= 0) {
+        cat.cup.material.emissiveIntensity = 0.7;
+        if (cat.targetWho) launchYarn(cat, cat.targetWho);
+        cat.targetWho = null;
+        cat.cooldown = catFireInterval();
+      }
+      continue;
+    }
+    cat.cooldown -= dt;
+    if (cat.cooldown > 0) continue;
+    // Pick the nearest racer in range (game-ai: cheap perceive step).
+    let best = null, bd = CAT_RANGE;
+    for (const who of racers) {
+      const d = racerPos(who).distanceTo(cat.group.position);
+      if (d < bd) { bd = d; best = who; }
+    }
+    if (best) {
+      cat.targetWho = best;
+      cat.chargeT = CAT_TELEGRAPH;
+      sfx.charge();
+    } else {
+      cat.cooldown = 0.6; // re-check soon, no target yet
+    }
+  }
+  // Yarn ballistics + hits.
+  for (const ball of yarnBalls) {
+    if (!ball.active) continue;
+    ball.vel.y -= YARN_GRAVITY * dt;
+    ball.mesh.position.addScaledVector(ball.vel, dt);
+    ball.mesh.rotation.x += dt * 6;
+    ball.trailT -= dt;
+    if (ball.trailT <= 0) { ball.trailT = 0.05; spawnBurst(ball.mesh.position, 0xff5d8f, 1, 0.4, 0.3); }
+    if (ball.mesh.position.y < 0.2) { // ground/island splash
+      spawnBurst(ball.mesh.position, 0xff9ac0, 6, 2, 0.35);
+      ball.active = false; ball.mesh.visible = false;
+      continue;
+    }
+    for (const who of racers) {
+      if (racerPos(who).distanceTo(ball.mesh.position) < YARN_HIT_R) {
+        if (applyZapHit(who, ball.mesh.position)) {
+          spawnBurst(ball.mesh.position, 0xff5d8f, 10, 3.5, 0.45);
+          ball.active = false; ball.mesh.visible = false;
+        }
+        break;
+      }
+    }
+  }
 }
 
 // --- Rival AI skiffs ----------------------------------------------------------
@@ -1203,6 +1377,45 @@ function applySentryKnock(pos, sentryPos, outVel) {
   if (outVel.lengthSq() < 0.0001) outVel.set(0, 0, 1); // degenerate overlap: push back toward start
   outVel.normalize().multiplyScalar(KNOCK_V0);
 }
+// Shared zap bundle: sentry contact AND cat-launcher yarn hits both call
+// this, so the punishment is identical (shield cost + 5-unit knockback +
+// paralyze + post-stun i-frames + feedback). Returns true if a hit landed.
+function applyZapHit(who, fromPos) {
+  const para = MODES[currentMode].paralyze;
+  if (who === 'player') {
+    if (state.invulnerable > 0 || !state.running) return false;
+    state.shields--;
+    state.comboChain = 0; state.comboTimer = 0; state.comboMult = 1; // a hit breaks the chain
+    state.dashT = 0; // cancel any active dash burst
+    state.paralyzeT = para;
+    state.invulnerable = para + IFRAMES_AFTER; // stun + post-stun i-frames
+    state.knockT = KNOCKBACK_TIME;
+    applySentryKnock(skiff.position, fromPos, knockVel);
+    velocity.set(0, 0, 0); // thrust dies; only the impulse moves the ship
+    updateHud();
+    // Game-feel bundle (medium-large tier): hit-stop + trauma shake +
+    // red edge flash + zap + sparks, all on the one impact event.
+    hitStop(0.08);
+    addTrauma(0.55); edgeFlash(FLASH_RED, 0.85);
+    sfx.zap(); sfx.hit();
+    spawnBurst(skiff.position, 0x9be7ff, 14, 4, 0.5);
+    spawnBurst(skiff.position, PALETTE.sentryEye, 8, 3.5, 0.45);
+    showToast('PARALYZED!', '#9be7ff');
+    pulseHud('shields');
+    if (state.shields <= 0) endRun(false);
+    return true;
+  }
+  const r = who;
+  if (r.invulnT > 0) return false;
+  r.paralyzeT = para;
+  r.invulnT = para + IFRAMES_AFTER;
+  r.knockT = KNOCKBACK_TIME;
+  applySentryKnock(r.group.position, fromPos, r.knockVel);
+  r.vel.set(0, 0, 0);
+  r.retargetT = 0; // re-decide cleanly after recovery (game-ai)
+  spawnBurst(r.group.position, 0x9be7ff, 10, 3.5, 0.4);
+  return true;
+}
 function updateRivals(dt) {
   const mode = MODES[currentMode];
   for (const r of rivals) {
@@ -1213,16 +1426,7 @@ function updateRivals(dt) {
     if (r.invulnT === 0) {
       for (const s of sentries) {
         if (!s.visible) continue;
-        if (s.position.distanceTo(r.group.position) < 2.0) {
-          r.paralyzeT = MODES[currentMode].paralyze;
-          r.invulnT = r.paralyzeT + IFRAMES_AFTER;
-          r.knockT = KNOCKBACK_TIME;
-          applySentryKnock(r.group.position, s.position, r.knockVel);
-          r.vel.set(0, 0, 0);
-          r.retargetT = 0; // re-decide cleanly after recovery (game-ai)
-          spawnBurst(r.group.position, 0x9be7ff, 10, 3.5, 0.4);
-          break;
-        }
+        if (s.position.distanceTo(r.group.position) < 2.0) { applyZapHit(r, s.position); break; }
       }
     }
     if (r.paralyzeT > 0) {
@@ -1907,27 +2111,7 @@ function animate() {
     if (state.invulnerable === 0) {
       for (const s of sentries) {
         if (!s.visible) continue;
-        if (s.position.distanceTo(skiff.position) < 2.0) {
-          state.shields--;
-          state.comboChain = 0; state.comboTimer = 0; state.comboMult = 1; // a hit breaks the chain
-          state.dashT = 0; // cancel any active dash burst
-          state.paralyzeT = MODES[currentMode].paralyze;
-          state.invulnerable = state.paralyzeT + IFRAMES_AFTER; // stun + post-stun i-frames
-          state.knockT = KNOCKBACK_TIME;
-          applySentryKnock(skiff.position, s.position, knockVel);
-          velocity.set(0, 0, 0); // thrust dies; only the impulse moves the ship
-          updateHud();
-          // Game-feel bundle (medium-large tier): hit-stop + trauma shake +
-          // red edge flash + zap + sparks, all on the one impact event.
-          hitStop(0.08);
-          addTrauma(0.55); edgeFlash(FLASH_RED, 0.85);
-          sfx.zap(); sfx.hit();
-          spawnBurst(skiff.position, 0x9be7ff, 14, 4, 0.5);
-          spawnBurst(skiff.position, PALETTE.sentryEye, 8, 3.5, 0.45);
-          showToast('PARALYZED!', '#9be7ff');
-          pulseHud('shields');
-          if (state.shields <= 0) { endRun(false); break; }
-        }
+        if (s.position.distanceTo(skiff.position) < 2.0) { applyZapHit('player', s.position); break; }
       }
     }
     // Power-up pickup (player only; rivals ignore them)
@@ -1958,6 +2142,7 @@ function animate() {
     if (state.running) updateMines(dt);
     // Rival racers (race mode only; Time Trial / Survival are solo)
     if (state.running && gameMode === 'race') updateRivals(dt);
+    if (state.running) updateCatLaunchers(dt, t);
     // Finish gate: brief slow-mo, then the results screen
     if (state.running && gameMode !== 'survival' && !state.finishPending && skiff.position.distanceTo(GATE_POS) < 4.2) {
       spawnBurst(GATE_POS, PALETTE.gate, 42, 6.5, 0.9); // large tier: gold burst + flash
