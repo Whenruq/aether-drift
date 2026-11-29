@@ -13,10 +13,17 @@ const GATE_NEED = 8;             // crystal value needed at the gate for a win
 const COMBO_WINDOW = 6;          // seconds to chain the next pickup
 const COMBO_MULTS = [1, 2, 3, 5]; // multiplier by chain length (1, 2, 3, 4+)
 const MODES = {
-  calm:    { label: 'Calm',    time: 200, sentrySpeed: 0.7,  sentryCount: 4, rivalSpeed: 0.8 },
-  storm:   { label: 'Storm',   time: 180, sentrySpeed: 1.0,  sentryCount: 4, rivalSpeed: 1.0 },
-  tempest: { label: 'Tempest', time: 150, sentrySpeed: 1.35, sentryCount: 5, rivalSpeed: 1.15 },
+  calm:    { label: 'Calm',    time: 200, sentrySpeed: 0.7,  sentryCount: 4, rivalSpeed: 0.8,  paralyze: 1.5 },
+  storm:   { label: 'Storm',   time: 180, sentrySpeed: 1.0,  sentryCount: 4, rivalSpeed: 1.0,  paralyze: 2.0 },
+  tempest: { label: 'Tempest', time: 150, sentrySpeed: 1.35, sentryCount: 5, rivalSpeed: 1.15, paralyze: 2.5 },
 };
+// Sentry hit: knockback impulse + paralyze (Yusron's request). The impulse is
+// an exponentially damped velocity (physics-tuning: impulse + damping, never
+// a teleport) tuned so the total travel is ~KNOCKBACK_DIST world units over
+// ~KNOCKBACK_TIME seconds: dist = v0/k * (1 - exp(-k*T)) with k = KNOCK_DAMP.
+const KNOCKBACK_DIST = 5, KNOCKBACK_TIME = 0.35, KNOCK_DAMP = 6;
+const KNOCK_V0 = KNOCKBACK_DIST * KNOCK_DAMP / (1 - Math.exp(-KNOCK_DAMP * KNOCKBACK_TIME));
+const IFRAMES_AFTER = 1.5; // post-paralyze invulnerability so sentries can't chain-stun
 
 // Game modes: race (classic vs rivals), timetrial (solo vs the clock),
 // survival (shields are lives, score = time + crystals, no gate finish).
@@ -850,6 +857,7 @@ const sfx = {
   pickup(mult) { beep(620 + mult * 70, 0.12, { vol: 0.16 }); },
   gold() { beep(880, 0.14, { type: 'triangle', vol: 0.2 }); beep(1320, 0.18, { type: 'triangle', vol: 0.16, delay: 0.07 }); },
   hit() { beep(150, 0.25, { type: 'sawtooth', vol: 0.18, slideTo: 55 }); },
+  zap() { beep(1400, 0.22, { type: 'sawtooth', vol: 0.16, slideTo: 180 }); noiseBurst(0.18, 0.14, 2400); },
   itemGet() { beep(520, 0.09, { type: 'square', vol: 0.1 }); beep(780, 0.12, { type: 'square', vol: 0.1, delay: 0.08 }); },
   shock() { beep(220, 0.3, { type: 'sawtooth', vol: 0.16, slideTo: 60 }); noiseBurst(0.25, 0.15, 500); },
   snatch() { beep(980, 0.1, { type: 'triangle', vol: 0.16, slideTo: 520 }); },
@@ -928,7 +936,14 @@ const state = {
   finishPending: false, finishWon: false, finishRealT: 0,
   elapsed: 0, eventIdx: 0, nextEventT: EVENT_INTERVAL, activeEvent: null, activeEventT: 0,
   windX: 0, wasLeading: false,
+  paralyzeT: 0, knockT: 0, sparkT: 0,
 };
+// Knockback impulse velocity (preallocated; no per-frame allocations).
+const knockVel = new THREE.Vector3();
+// Hit-stop (game-feel): brief real-time timescale dip on sentry impact.
+// Only the newest call owns the restore, so overlapping hits can't unfreeze early.
+let hitStopT = 0;
+function hitStop(secs) { if (!REDUCED_MOTION) hitStopT = Math.max(hitStopT, secs); }
 const finalStretchAnnounced = new Set();
 let currentMode = 'storm';
 let isDaily = false;
@@ -1153,10 +1168,11 @@ function createRivals(skiffProto) {
     group.position.set(i === 0 ? -5 : 5, 2.4, 7);
     scene.add(group);
     rivals.push({
-      ...def, group, vel: new THREE.Vector3(), crystals: 0,
+      ...def, group, mat, vel: new THREE.Vector3(), crystals: 0,
       target: null, retargetT: 0.1 + i * 0.1, wanderPhase: Math.random() * Math.PI * 2,
       stuckT: 0, lastDist: Infinity, boostT: 0, turnSmooth: 0,
       item: null, itemT: 0, slowT: 0, turboT: 0,
+      paralyzeT: 0, knockT: 0, invulnT: 0, sparkT: 0, knockVel: new THREE.Vector3(),
     });
   });
 }
@@ -1178,11 +1194,57 @@ function rivalPickTarget(r) {
   return best;
 }
 const _rv = new THREE.Vector3();
+// Sentry collision response shared by player and rivals: damped knockback
+// impulse away from the sentry + paralyze + post-stun i-frames. The impulse
+// integrates in the movement step and is clamped to the course bounds by the
+// existing position clamps, so it can never push a ship out of the course.
+function applySentryKnock(pos, sentryPos, outVel) {
+  outVel.copy(pos).sub(sentryPos).setY(0);
+  if (outVel.lengthSq() < 0.0001) outVel.set(0, 0, 1); // degenerate overlap: push back toward start
+  outVel.normalize().multiplyScalar(KNOCK_V0);
+}
 function updateRivals(dt) {
   const mode = MODES[currentMode];
   for (const r of rivals) {
     r.slowT = Math.max(0, r.slowT - dt);
     r.turboT = Math.max(0, r.turboT - dt);
+    r.invulnT = Math.max(0, r.invulnT - dt);
+    // Sentry collision (fairness: rivals get the same knockback + paralyze).
+    if (r.invulnT === 0) {
+      for (const s of sentries) {
+        if (!s.visible) continue;
+        if (s.position.distanceTo(r.group.position) < 2.0) {
+          r.paralyzeT = MODES[currentMode].paralyze;
+          r.invulnT = r.paralyzeT + IFRAMES_AFTER;
+          r.knockT = KNOCKBACK_TIME;
+          applySentryKnock(r.group.position, s.position, r.knockVel);
+          r.vel.set(0, 0, 0);
+          r.retargetT = 0; // re-decide cleanly after recovery (game-ai)
+          spawnBurst(r.group.position, 0x9be7ff, 10, 3.5, 0.4);
+          break;
+        }
+      }
+    }
+    if (r.paralyzeT > 0) {
+      // Paralyzed: no steering, no items; drift to a stop under the impulse.
+      r.paralyzeT = Math.max(0, r.paralyzeT - dt);
+      if (r.knockT > 0) {
+        r.knockT = Math.max(0, r.knockT - dt);
+        r.group.position.addScaledVector(r.knockVel, dt);
+        r.knockVel.multiplyScalar(Math.exp(-KNOCK_DAMP * dt));
+      }
+      r.vel.lerp(_rv.set(0, 0, 0), 1 - Math.exp(-3 * dt));
+      r.group.position.addScaledVector(r.vel, dt);
+      r.sparkT -= dt;
+      if (r.sparkT <= 0) { r.sparkT = 0.1; spawnBurst(r.group.position, 0x9be7ff, 3, 2.2, 0.3); }
+      if (r.mat) r.mat.emissiveIntensity = 0.25 + (Math.sin(clock.elapsedTime * 30) > 0 ? 0.9 : 0);
+      r.group.position.x = THREE.MathUtils.clamp(r.group.position.x, -42, 42);
+      r.group.position.z = THREE.MathUtils.clamp(r.group.position.z, -196, 12);
+      r.group.visible = r.paralyzeT > 0 || r.invulnT === 0 || (Math.floor(clock.elapsedTime * 10) % 2 === 0);
+      continue;
+    }
+    if (r.mat) r.mat.emissiveIntensity = 0.25;
+    r.group.visible = r.invulnT === 0 || (Math.floor(clock.elapsedTime * 10) % 2 === 0);
     // Item use: checked twice a second, fired when it actually helps.
     r.itemT -= dt;
     if (r.item && r.itemT <= 0) {
@@ -1456,7 +1518,7 @@ const keys = {};
 window.addEventListener('keydown', (e) => {
   keys[e.code] = true;
   if (e.code === 'Space') e.preventDefault();
-  if (e.code === 'KeyE' && state.running && state.item) useItem('player');
+  if (e.code === 'KeyE' && state.running && state.item && state.paralyzeT <= 0) useItem('player');
 });
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
 window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; joyVec.x = 0; joyVec.y = 0; touchDash = false; });
@@ -1480,7 +1542,7 @@ if ('ontouchstart' in window) {
   db.addEventListener('touchend', () => { touchDash = false; });
   db.addEventListener('touchcancel', () => { touchDash = false; });
   const ib = document.getElementById('itemBtn');
-  if (ib) ib.addEventListener('touchstart', (e) => { if (state.running && state.item) useItem('player'); e.preventDefault(); }, { passive: false });
+  if (ib) ib.addEventListener('touchstart', (e) => { if (state.running && state.item && state.paralyzeT <= 0) useItem('player'); e.preventDefault(); }, { passive: false });
 }
 
 // --- HUD / flow -------------------------------------------------------------
@@ -1511,6 +1573,7 @@ function updateHud() {
     if (hudCache.event !== evText) { hudCache.event = evText; evEl.textContent = evText; evEl.style.color = state.activeEvent ? EVENT_DEFS[state.activeEvent].css : '#cbb8ff'; }
   }
   const fxParts = [];
+  if (state.paralyzeT > 0) fxParts.push(`⚡PARALYZED ${state.paralyzeT.toFixed(1)}s`);
   if (state.magnetT > 0) fxParts.push(`MAGNET ${Math.ceil(state.magnetT)}s`);
   if (state.freezeT > 0) fxParts.push(`FREEZE ${Math.ceil(state.freezeT)}s`);
   if (state.turboT > 0) fxParts.push(`TURBO ${Math.ceil(state.turboT)}s`);
@@ -1615,6 +1678,8 @@ function startRun(modeKey = currentMode, daily = false, gm = 'race') {
   camera.fov = 60; camera.updateProjectionMatrix();
   state.comboChain = 0; state.comboTimer = 0; state.comboMult = 1; state.maxComboMult = 1;
   state.magnetT = 0; state.freezeT = 0;
+  state.paralyzeT = 0; state.knockT = 0; state.sparkT = 0; knockVel.set(0, 0, 0);
+  hitStopT = 0; skiff.visible = true; setParalyzeTint(false);
   skiff.position.set(0, 2.2, 4); skiff.rotation.set(0, Math.PI, 0);
   velocity.set(0, 0, 0); turnSmooth = 0;
   rivals.forEach((r, i) => {
@@ -1622,6 +1687,8 @@ function startRun(modeKey = currentMode, daily = false, gm = 'race') {
     r.group.position.set(i === 0 ? -5 : 5, 2.4, 7); r.group.rotation.set(0, Math.PI, 0);
     r.lastDist = Infinity; r.stuckT = 0; r.boostT = 0; r.turnSmooth = 0;
     r.item = null; r.itemT = 0; r.slowT = 0; r.turboT = 0;
+    r.paralyzeT = 0; r.knockT = 0; r.invulnT = 0; r.sparkT = 0; r.knockVel.set(0, 0, 0);
+    r.group.visible = true; if (r.mat) r.mat.emissiveIntensity = 0.25;
   });
   trauma = 0; flash = 0; if (flashEl) flashEl.style.opacity = '0';
   snapCamera(); // hard-cut the follow so a restart never slingshots the camera
@@ -1660,6 +1727,17 @@ $('msg').addEventListener('click', (e) => {
   else if (a === 'skin') { save.skin = Number(btn.dataset.skin) || 0; persistSave(); applySkin(); }
 });
 
+// Paralyze tint: electric-blue emissive flash on the player skiff while
+// stunned. Toggles shared materials only (no allocation, no material swaps).
+let paralyzeTintOn = false;
+function setParalyzeTint(on) {
+  if (on === paralyzeTintOn) return;
+  paralyzeTintOn = on;
+  const hex = on ? 0x2ea8ff : 0x000000;
+  skinMat.emissive.setHex(hex); skinMat.emissiveIntensity = on ? 0.9 : 1;
+  hullMat.emissive.setHex(hex); hullMat.emissiveIntensity = on ? 0.9 : 1;
+}
+
 // --- Main loop --------------------------------------------------------------
 const velocity = new THREE.Vector3();
 const clock = new THREE.Clock();
@@ -1685,7 +1763,8 @@ function snapCamera() {
 function animate() {
   requestAnimationFrame(animate);
   const rawDt = Math.min(clock.getDelta(), 0.05);
-  const dt = rawDt * (state.finishPending ? 0.3 : 1); // finish-gate slow-mo
+  if (hitStopT > 0) hitStopT = Math.max(0, hitStopT - rawDt); // real-time restore
+  const dt = rawDt * (state.finishPending ? 0.3 : 1) * (hitStopT > 0 ? 0.08 : 1); // finish slow-mo + hit-stop
   const t = clock.elapsedTime;
 
   // Sentry patrols always animate (title screen backdrop too). Patrol phase
@@ -1743,8 +1822,11 @@ function animate() {
       if (state.comboTimer <= 0) { state.comboChain = 0; state.comboMult = 1; state.comboTimer = 0; }
     }
 
-    const fwd = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) - joyVec.y;
-    const turn = (keys.KeyA || keys.ArrowLeft ? 1 : 0) - (keys.KeyD || keys.ArrowRight ? 1 : 0) - joyVec.x;
+    state.paralyzeT = Math.max(0, state.paralyzeT - dt);
+    const paralyzed = state.paralyzeT > 0;
+    // While paralyzed all input is ignored; the ship drifts to a stop.
+    const fwd = paralyzed ? 0 : (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) - joyVec.y;
+    const turn = paralyzed ? 0 : (keys.KeyA || keys.ArrowLeft ? 1 : 0) - (keys.KeyD || keys.ArrowRight ? 1 : 0) - joyVec.x;
     // Smooth the steering input, then bank into the turn. Exponential damping
     // (1 - exp(-rate*dt)) gives the same feel at any frame rate.
     turnSmooth += (turn - turnSmooth) * (1 - Math.exp(-8 * dt));
@@ -1754,7 +1836,7 @@ function animate() {
     // Dash: a timed burst (not a one-frame blip) with its own recharge.
     // dashCd starts at DASH_TIME + DASH_CD so the indicator refills over
     // the burst + recharge cycle and hits full exactly when ready again.
-    const wantDash = keys.Space || touchDash;
+    const wantDash = !paralyzed && (keys.Space || touchDash);
     if (wantDash && state.dashT === 0 && state.dashCd === 0) {
       state.dashT = DASH_TIME;
       state.dashCd = DASH_TIME + DASH_CD;
@@ -1765,6 +1847,23 @@ function animate() {
     tmpV.set(Math.sin(skiff.rotation.y), 0, Math.cos(skiff.rotation.y)).multiplyScalar(fwd * speed);
     velocity.lerp(tmpV, 1 - Math.exp(-4 * dt));
     skiff.position.addScaledVector(velocity, dt);
+    // Knockback impulse: damped velocity added on top of normal movement.
+    if (state.knockT > 0) {
+      state.knockT = Math.max(0, state.knockT - dt);
+      skiff.position.addScaledVector(knockVel, dt);
+      knockVel.multiplyScalar(Math.exp(-KNOCK_DAMP * dt));
+    }
+    // Paralyze feedback: electric sparks from the pooled burst system,
+    // emissive tint flash; blink during post-stun i-frames.
+    if (paralyzed) {
+      state.sparkT -= dt;
+      if (state.sparkT <= 0) { state.sparkT = 0.08; spawnBurst(skiff.position, 0x9be7ff, 4, 2.6, 0.3); }
+      setParalyzeTint(Math.sin(t * 30) > 0);
+      skiff.visible = true;
+    } else {
+      setParalyzeTint(false);
+      skiff.visible = state.invulnerable === 0 || (Math.floor(t * 10) % 2 === 0);
+    }
     if (state.windX !== 0) skiff.position.x += state.windX * dt; // Storm Gust
     if (boosting || state.turboT > 0) {
       tmpV.set(Math.sin(skiff.rotation.y), 0, Math.cos(skiff.rotation.y));
@@ -1809,13 +1908,23 @@ function animate() {
       for (const s of sentries) {
         if (!s.visible) continue;
         if (s.position.distanceTo(skiff.position) < 2.0) {
-          state.shields--; state.invulnerable = 1.5;
+          state.shields--;
           state.comboChain = 0; state.comboTimer = 0; state.comboMult = 1; // a hit breaks the chain
-          velocity.add(tmpV.copy(skiff.position).sub(s.position).setY(0).normalize().multiplyScalar(16));
+          state.dashT = 0; // cancel any active dash burst
+          state.paralyzeT = MODES[currentMode].paralyze;
+          state.invulnerable = state.paralyzeT + IFRAMES_AFTER; // stun + post-stun i-frames
+          state.knockT = KNOCKBACK_TIME;
+          applySentryKnock(skiff.position, s.position, knockVel);
+          velocity.set(0, 0, 0); // thrust dies; only the impulse moves the ship
           updateHud();
-          addTrauma(0.45); edgeFlash(FLASH_RED, 0.85); // medium tier: shake + red edge flash
-          sfx.hit();
+          // Game-feel bundle (medium-large tier): hit-stop + trauma shake +
+          // red edge flash + zap + sparks, all on the one impact event.
+          hitStop(0.08);
+          addTrauma(0.55); edgeFlash(FLASH_RED, 0.85);
+          sfx.zap(); sfx.hit();
+          spawnBurst(skiff.position, 0x9be7ff, 14, 4, 0.5);
           spawnBurst(skiff.position, PALETTE.sentryEye, 8, 3.5, 0.45);
+          showToast('PARALYZED!', '#9be7ff');
           pulseHud('shields');
           if (state.shields <= 0) { endRun(false); break; }
         }
