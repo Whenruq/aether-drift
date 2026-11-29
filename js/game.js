@@ -130,6 +130,7 @@ const skyMat = new THREE.ShaderMaterial({
     colGold: { value: new THREE.Color(0xffc46b) },
     colCore: { value: new THREE.Color(0xfff6d8) },
     colHorizon: { value: new THREE.Color(PALETTE.fog) },
+    colZenith: { value: new THREE.Color(0x4a90e8) },
   },
   vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
   fragmentShader: `
@@ -143,6 +144,7 @@ uniform vec3 colBlue;
 uniform vec3 colGold;
 uniform vec3 colCore;
 uniform vec3 colHorizon;
+uniform vec3 colZenith;
 varying vec3 vP;
 
 float hash(vec3 p){
@@ -197,7 +199,8 @@ void main(){
   float wisp = smoothstep(0.48, 0.70, n2) * (1.0 - smoothstep(0.70, 0.95, n2));
   nebCol = mix(nebCol, colBlue, wisp * 0.85);
 
-  vec3 col = colBase;
+  // Vertical gradient: horizon glow -> base -> deeper zenith.
+  vec3 col = mix(colBase, colZenith, smoothstep(-0.05, 0.7, dir.y) * 0.75);
   col += nebCol * neb * (0.50 + 0.70 * band);
   col += colBlue * band * 0.10 * (0.35 + 0.65 * n1);
 
@@ -349,9 +352,14 @@ scene.add(sun.target);
 const fill = new THREE.DirectionalLight(0xa8c8ff, 0.5);
 fill.position.set(30, 18, 40);
 scene.add(fill);
+// Rim/back light: soft cool light from behind-top so the player skiff pops
+// against the bright sky. Follows the skiff every frame (see animate()).
+const rimLight = new THREE.DirectionalLight(0xbfe0ff, 0.9);
+scene.add(rimLight);
+scene.add(rimLight.target);
 
 function flat(color, opts = {}) {
-  return new THREE.MeshStandardMaterial({ color, flatShading: true, roughness: 0.85, metalness: 0.05, ...opts });
+  return new THREE.MeshStandardMaterial({ color, flatShading: true, roughness: 0.85, metalness: 0.05, envMapIntensity: 0.35, ...opts });
 }
 
 function shadowify(obj, cast = true, receive = false) {
@@ -412,7 +420,7 @@ function fallbackPillar() {
 }
 function fallbackGate() {
   const m = new THREE.Mesh(new THREE.TorusGeometry(3.2, 0.4, 8, 18),
-    flat(PALETTE.stone, { emissive: 0xffb84d, emissiveIntensity: 0.35 }));
+    flat(PALETTE.stone, { emissive: 0xffb84d, emissiveIntensity: 1.0 }));
   return m;
 }
 
@@ -564,7 +572,50 @@ const balloons = [];
     scene.add(g); balloons.push(g);
   }
 }
+// Cloud sea far below island altitude: layered translucent planes with a
+// procedural soft-blob canvas texture, drifting slowly via texture offset.
+// Gives the course real depth when looking down past the islands.
+const cloudSea = new THREE.Group();
+{
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 256;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, 256, 256);
+  for (let i = 0; i < 46; i++) {
+    const x = Math.random() * 256, y = Math.random() * 256, r = 22 + Math.random() * 46;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, 'rgba(255,255,255,0.55)');
+    g.addColorStop(0.6, 'rgba(255,255,255,0.28)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  }
+  const seaTex = new THREE.CanvasTexture(cv);
+  seaTex.wrapS = seaTex.wrapT = THREE.RepeatWrapping;
+  seaTex.repeat.set(5, 5);
+  const layers = [
+    { y: -18, size: 520, opacity: 0.55, speed: 0.004 },
+    { y: -25, size: 620, opacity: 0.40, speed: 0.0025 },
+    { y: -33, size: 720, opacity: 0.28, speed: 0.0015 },
+  ];
+  for (const L of layers) {
+    const tex = seaTex.clone();
+    tex.needsUpdate = true;
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(L.size, L.size),
+      new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: L.opacity, depthWrite: false, fog: false })
+    );
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(0, L.y, -90);
+    m.userData.speed = L.speed;
+    cloudSea.add(m);
+  }
+  scene.add(cloudSea);
+}
 function updateLivingSky(dt, t) {
+  for (const m of cloudSea.children) {
+    if (m.material.map) { m.material.map.offset.x += m.userData.speed * dt; m.material.map.offset.y += m.userData.speed * 0.4 * dt; }
+  }
   for (const c of clouds) {
     c.position.x += c.userData.speed * dt;
     if (c.position.x > 100) c.position.x = -100;
@@ -577,12 +628,13 @@ function updateLivingSky(dt, t) {
 }
 // Day -> dusk sky shift across a run (progress 0..1). Lerps the sky dome
 // uniforms, fog and sun so long runs visibly warm up toward evening.
-const SKY_DAY = { base: new THREE.Color(0x8ec9f0), horizon: new THREE.Color(PALETTE.fog), sun: new THREE.Color(0xffdca8) };
-const SKY_DUSK = { base: new THREE.Color(0x7a6fd0), horizon: new THREE.Color(0xffb38a), sun: new THREE.Color(0xff9a5c) };
+const SKY_DAY = { base: new THREE.Color(0x8ec9f0), horizon: new THREE.Color(PALETTE.fog), sun: new THREE.Color(0xffdca8), zenith: new THREE.Color(0x4a90e8) };
+const SKY_DUSK = { base: new THREE.Color(0x7a6fd0), horizon: new THREE.Color(0xffb38a), sun: new THREE.Color(0xff9a5c), zenith: new THREE.Color(0x3b3f8f) };
 function updateSkyShift(progress) {
   const k = THREE.MathUtils.clamp(progress, 0, 1);
   skyMat.uniforms.colBase.value.copy(SKY_DAY.base).lerp(SKY_DUSK.base, k);
   skyMat.uniforms.colHorizon.value.copy(SKY_DAY.horizon).lerp(SKY_DUSK.horizon, k);
+  skyMat.uniforms.colZenith.value.copy(SKY_DAY.zenith).lerp(SKY_DUSK.zenith, k);
   scene.fog.color.copy(SKY_DAY.horizon).lerp(SKY_DUSK.horizon, k);
   sun.color.copy(SKY_DAY.sun).lerp(SKY_DUSK.sun, k);
 }
@@ -1348,7 +1400,7 @@ async function buildAssets() {
     loadModel('models/sentry.glb', fallbackSentry, PALETTE.sentry, { target: 1.6, matOpts: { metalness: 0.5, roughness: 0.4 } }),
     loadModel('models/pine.glb', fallbackPine, PALETTE.pine, { target: 2.9, ground: true }),
     loadModel('models/pillar.glb', fallbackPillar, PALETTE.stone, { target: 2.4, ground: true }),
-    loadModel('models/gate.glb', fallbackGate, PALETTE.stone, { target: 7.2, matOpts: { emissive: 0xffb84d, emissiveIntensity: 0.35 } }),
+    loadModel('models/gate.glb', fallbackGate, PALETTE.stone, { target: 7.2, matOpts: { emissive: 0xffb84d, emissiveIntensity: 1.0 } }),
   ]);
   skiff.add(skiffModel);
   playerModel = skiffModel;
@@ -1860,7 +1912,12 @@ function animate() {
   starMat.uniforms.uTime.value = t;
   starMat.uniforms.uScale.value = renderer.getPixelRatio();
 
-  renderer.render(scene, camera);
+  // Rim light rides behind-top of the player skiff.
+  rimLight.position.copy(skiff.position).add(tmpV.set(0, 10, 14));
+  rimLight.target.position.copy(skiff.position);
+  rimLight.target.updateMatrixWorld();
+
+  if (composer) composer.render(); else renderer.render(scene, camera);
   camera.position.sub(shakeOffset);
 }
 
@@ -1869,9 +1926,43 @@ window.addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
+  if (composer) {
+    composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    composer.setSize(window.innerWidth, window.innerHeight);
+  }
 });
+
+// --- Visual upgrade: bloom post-processing + environment lighting --------
+// Addons are loaded dynamically; if anything fails (CDN hiccup, old browser)
+// `composer` stays null and the loop falls back to plain renderer.render,
+// so the game never breaks. OutputPass applies tone mapping + colour space
+// at the end of the chain (three r160 pattern).
+let composer = null;
+async function initVisuals() {
+  try {
+    const [{ EffectComposer }, { RenderPass }, { UnrealBloomPass }, { OutputPass }, { RoomEnvironment }] = await Promise.all([
+      import('three/addons/postprocessing/EffectComposer.js'),
+      import('three/addons/postprocessing/RenderPass.js'),
+      import('three/addons/postprocessing/UnrealBloomPass.js'),
+      import('three/addons/postprocessing/OutputPass.js'),
+      import('three/addons/environments/RoomEnvironment.js'),
+    ]);
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+    composer = new EffectComposer(renderer);
+    composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    composer.setSize(window.innerWidth, window.innerHeight);
+    composer.addPass(new RenderPass(scene, camera));
+    const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.55, 0.6, 0.85);
+    composer.addPass(bloom);
+    composer.addPass(new OutputPass());
+  } catch (e) {
+    composer = null; // plain rendering fallback
+  }
+}
 
 snapCamera();
 refreshTitleBest();
 applySkin();
-buildAssets().then(() => { updateHud(); animate(); });
+Promise.all([buildAssets(), initVisuals()]).then(() => { updateHud(); animate(); });
